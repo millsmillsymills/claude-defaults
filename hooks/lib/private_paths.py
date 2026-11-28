@@ -58,8 +58,14 @@ def append_private(parent, name):
     fd = os.open(name, flags, 0o600, dir_fd=parent)
     try:
         info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_nlink != 1:
-            raise PermissionError("append destination is not an owner-owned regular file")
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_uid != os.geteuid()
+            or info.st_nlink != 1
+        ):
+            raise PermissionError(
+                "append destination is not an owner-owned regular file"
+            )
         if stat.S_IMODE(info.st_mode) & 0o077:
             raise PermissionError("append destination is not private")
         yield fd
@@ -145,6 +151,10 @@ if __name__ == "__main__":
         run()
     except (KeyError, IndexError, OSError) as exc:
         # Never include payloads or resolved path/link targets.
-        message = exc.strerror if isinstance(exc, OSError) and exc.strerror else "owner/type/private-mode check failed"
+        message = (
+            exc.strerror
+            if isinstance(exc, OSError) and exc.strerror
+            else "owner/type/private-mode check failed"
+        )
         print(f"Refusing unsafe private path: {message}.", file=sys.stderr)
         sys.exit(1)

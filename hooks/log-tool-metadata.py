@@ -36,7 +36,9 @@ def tool_class(name):
 
 
 def private(st, file_type):
-    return file_type(st.st_mode) and st.st_uid == os.geteuid() and st.st_mode & 0o077 == 0
+    return (
+        file_type(st.st_mode) and st.st_uid == os.geteuid() and st.st_mode & 0o077 == 0
+    )
 
 
 def prune(directory, cutoff):
@@ -64,7 +66,11 @@ def append(directory, day, row):
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         st = os.fstat(fd)
-        if private(st, stat.S_ISREG) and st.st_nlink == 1 and st.st_size + len(row) <= MAX_DAY_BYTES:
+        if (
+            private(st, stat.S_ISREG)
+            and st.st_nlink == 1
+            and st.st_size + len(row) <= MAX_DAY_BYTES
+        ):
             os.write(fd, row)
     finally:
         os.close(fd)
@@ -74,10 +80,17 @@ def record(data):
     retain = os.environ.get("CLAUDE_DEFAULTS_METADATA_RETAIN_DAYS", "30")
     if not re.fullmatch(r"[1-9][0-9]{0,2}", retain, re.ASCII) or int(retain) > 365:
         return
-    row = json.dumps(
-        {"schema_version": 1, "event": "tool_completed", "tool_class": tool_class(data.get("tool_name"))},
-        separators=(",", ":"),
-    ).encode("ascii") + b"\n"
+    row = (
+        json.dumps(
+            {
+                "schema_version": 1,
+                "event": "tool_completed",
+                "tool_class": tool_class(data.get("tool_name")),
+            },
+            separators=(",", ":"),
+        ).encode("ascii")
+        + b"\n"
+    )
     day = dt.datetime.now(dt.timezone.utc).date()
     parent = os.open(os.path.join(os.environ["HOME"], ".claude"), DIRECTORY_FLAGS)
     try:
