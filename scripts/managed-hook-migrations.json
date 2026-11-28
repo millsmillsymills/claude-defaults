@@ -1,0 +1,16 @@
+[
+  ["PostToolUse", "*", {"type":"command","command":"$HOME/.claude/hooks/log-tool-calls.sh post"}],
+  ["PostToolUse", "*", {"type":"command","command":"$HOME/.claude/hooks/run-hook.sh log-tool-calls.sh post"}],
+  ["PostToolUse", "Task", {"type":"command","command":"$HOME/.claude/hooks/run-hook.sh mark-review.sh"}],
+  ["PreToolUse", "*", {"type":"command","command":"$HOME/.claude/hooks/log-tool-calls.sh pre"}],
+  ["PreToolUse", "*", {"type":"command","command":"$HOME/.claude/hooks/run-hook.sh log-tool-calls.sh pre"}],
+  ["PreToolUse", "Bash", {"type":"command","command":"$HOME/.claude/hooks/block-push-main.sh"}],
+  ["PreToolUse", "Bash", {"type":"command","command":"$HOME/.claude/hooks/block-rm-rf.sh"}],
+  ["PreToolUse", "Bash", {"type":"command","command":"$HOME/.claude/hooks/run-hook.sh block-push-main.sh"}],
+  ["PreToolUse", "Bash", {"type":"command","command":"$HOME/.claude/hooks/run-hook.sh block-rm-rf.sh"}],
+  ["PreToolUse", "Bash", {"type":"command","command":"$HOME/.claude/hooks/safety-block.py"}],
+  ["PreToolUse", "Bash", {"type":"command","command":"$HOME/.claude/hooks/safety-block.sh"}],
+  ["PreToolUse", "Edit|Write", {"type":"command","command":"$HOME/.claude/hooks/safety-warn.sh"}],
+  ["SessionEnd", "*", {"type":"command","command":"$HOME/.claude/hooks/log-rotate.sh"}],
+  ["SessionEnd", "*", {"type":"command","command":"$HOME/.claude/hooks/run-hook.sh log-rotate.sh"}]
+]

@@ -59,8 +59,8 @@ elif [ -f "${CLAUDE_DIR}/settings.json" ]; then
   # the security/logging hooks it dispatches. The hook name appears as a bare
   # argument to run-hook.sh, so match the basename anywhere in the command
   # rather than anchoring on a hooks/ path prefix.
-  for hook_name in run-hook safety-block block-rm-rf block-push-main block-research-env-clobber safety-warn log-tool-calls log-rotate; do
-    if echo "$wired" | grep -qE "${hook_name}\.(sh|py)($|[[:space:]])"; then
+  for hook_name in run-hook safety-block block-rm-rf block-push-main block-research-env-clobber safety-warn log-tool-metadata; do
+    if echo "$wired" | grep -qE "${hook_name}\.(sh|py)($|[[:space:];])"; then
       pass "settings.json wires ${hook_name}"
     else
       fail "settings.json does NOT wire ${hook_name} under a hook event"
@@ -115,34 +115,13 @@ for d in "${REPO_DIR}"/skills/*/; do
   fi
 done
 
-# Logs dir is real
+# Read-only validation: never probe legacy log files or follow log-directory links.
 echo "--- logs ---"
-if [ -L "${CLAUDE_DIR}/logs" ]; then
-  fail "${CLAUDE_DIR}/logs is a symlink (should be a real directory)"
-elif [ -d "${CLAUDE_DIR}/logs" ]; then
-  pass "${CLAUDE_DIR}/logs is a real directory"
-  # Warn (don't fail) if today's log is missing or
-  # very stale. Lets agents distinguish "logging working" from "logging
-  # silently broken" without false-positive on a freshly-installed-but-
-  # never-used setup.
-  today_utc=$(python3 -c 'import datetime; print(datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d"))' 2>/dev/null || date -u +%Y-%m-%d)
-  today_log="${CLAUDE_DIR}/logs/tool-calls-${today_utc}.jsonl"
-  if [ ! -f "$today_log" ]; then
-    if ls "${CLAUDE_DIR}/logs/tool-calls-${today_utc}.jsonl"*.gz >/dev/null 2>&1; then
-      pass "${today_log} rotated to .gz (logging healthy)"
-    else
-      warn "${today_log} missing (no log rows yet today; OK for a fresh install or unused day)"
-    fi
-  else
-    # mtime within last 24h?
-    if find "$today_log" -mtime -1 -print 2>/dev/null | grep -q .; then
-      pass "${today_log} updated within 24h"
-    else
-      warn "${today_log} not updated within 24h (logging may be silently broken)"
-    fi
-  fi
+if python3 "${REPO_DIR}/hooks/lib/private_paths.py" logs-check; then
+  pass "${CLAUDE_DIR}/logs is owner-owned and private (mode bits)"
+  pass "tool-call logging requires explicit metadata opt-in"
 else
-  fail "${CLAUDE_DIR}/logs missing"
+  fail "diagnostic directory is missing, unsafe, or could not be verified"
 fi
 
 # Hook executability (through symlinks); derived from the repo's hooks.
@@ -156,7 +135,9 @@ if [ -x "${CLAUDE_DIR}/statusline.sh" ]; then pass "statusline.sh executable"; e
 
 # MCP config
 echo "--- mcp ---"
-if [ -f "${HOME}/.mcp.json" ]; then
+if [ -L "${HOME}/.mcp.json" ]; then
+  warn "Skipping optional symlinked MCP config; not managed by defaults"
+elif [ -f "${HOME}/.mcp.json" ]; then
   if jq empty "${HOME}/.mcp.json" 2>/dev/null; then
     pass "${HOME}/.mcp.json valid JSON"
   else
@@ -166,7 +147,7 @@ if [ -f "${HOME}/.mcp.json" ]; then
     warn "${HOME}/.mcp.json contains placeholder values"
   fi
 else
-  warn "${HOME}/.mcp.json missing (run install.sh mcp to install)"
+  pass "No optional MCP scaffold or config present; default install does not create one"
 fi
 
 echo ""

@@ -64,7 +64,7 @@ bash "${REPO_DIR}/scripts/doctor.sh" --quick >/dev/null 2>&1 || true
 [ -L "${CLAUDE_DIR}/hooks/safety-block.py" ] || fail "doctor did not recreate missing symlink"
 pass "doctor recreates missing symlink"
 
-# --- Test 8: a security .py hook with python3 unavailable logs a durable skip ---
+# --- Test 8: a security .py hook with python3 unavailable warns on stderr ---
 # Build a PATH dir with the utils the wrapper needs (bash, mkdir, date, readlink,
 # dirname) but deliberately NOT python3, so `command -v python3` fails and the
 # security-skip branch fires. An empty PATH would break bash itself (exit 127).
@@ -77,9 +77,8 @@ out=$(echo '{}' | PATH="$nopy_bin" "${nopy_bin}/bash" "$WRAP" safety-block.py 2>
 rm -rf "$nopy_bin"
 [ "$rc" = "0" ] || fail "python3-missing security hook returned $rc (want 0)"
 echo "$out" | grep -q "SECURITY hook" || fail "no stderr warning on security skip"
-grep -q "safety-block.py" "${CLAUDE_DIR}/logs/hook-errors.log" 2>/dev/null ||
-  fail "security skip not recorded in hook-errors.log"
-pass "security hook skip is logged durably and warned"
+[ ! -e "${CLAUDE_DIR}/logs/hook-errors.log" ] || fail "unsafe fallback wrote a diagnostic"
+pass "security hook skip warns without writing through an unverified path"
 
 # --- Test 9: doctor --quick prunes a dangling repo-pointing symlink ---
 ln -s "${REPO_DIR}/hooks/renamed-away.sh" "${CLAUDE_DIR}/hooks/renamed-away.sh"

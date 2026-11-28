@@ -1,6 +1,6 @@
 {
   "$schema": "https://json.schemastore.org/claude-code-settings.json",
-  "cleanupPeriodDays": 365,
+  "cleanupPeriodDays": 30,
   "env": {
     "DISABLE_TELEMETRY": "1",
     "DISABLE_ERROR_REPORTING": "1",
@@ -200,15 +200,6 @@
         ]
       },
       {
-        "matcher": "*",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "$HOME/.claude/hooks/run-hook.sh log-tool-calls.sh pre"
-          }
-        ]
-      },
-      {
         "matcher": "Bash|Write",
         "hooks": [
           {
@@ -233,7 +224,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "$HOME/.claude/hooks/run-hook.sh log-tool-calls.sh post"
+            "command": "if [ \"${CLAUDE_DEFAULTS_TOOL_LOG:-}\" = metadata ]; then \"$HOME/.claude/hooks/run-hook.sh\" log-tool-metadata.py; fi"
           }
         ]
       }
@@ -265,10 +256,6 @@
     "SessionEnd": [
       {
         "hooks": [
-          {
-            "type": "command",
-            "command": "$HOME/.claude/hooks/run-hook.sh log-rotate.sh"
-          },
           {
             "type": "command",
             "command": "$HOME/.claude/hooks/run-hook.sh cleanup-session-markers.sh"
