@@ -40,6 +40,9 @@ from cmdscan import (  # noqa: E402  # ty: ignore[unresolved-import]
     rm_invocation as _rm_invocation,
     segments as _segments,
     strip_redirects as _strip_redirects,
+    backtick_payloads as _backtick_payloads,
+    strip_literal_heredocs as _strip_literal_heredocs,
+    substitution_payloads as _substitution_payloads,
     tokenize as _tokenize,
 )
 from guard_io import (  # noqa: E402  # ty: ignore[unresolved-import]
@@ -535,6 +538,11 @@ def scan(cmd: str, depth: int = 0) -> str | None:
     # per-segment check could never see the whole thing.
     if _RE_FORK_BOMB.match(cmd):
         return "fork bomb pattern detected."
+    cmd = _strip_literal_heredocs(cmd)
+    for payload in _backtick_payloads(cmd):
+        reason = scan(payload, depth + 1)
+        if reason:
+            return reason
     try:
         tokens = _tokenize(cmd)
     except ValueError:
@@ -547,6 +555,11 @@ def scan(cmd: str, depth: int = 0) -> str | None:
             reason = scan(payload, depth + 1)
             if reason:
                 return reason
+        for token in seg:
+            for payload in _substitution_payloads(token):
+                reason = scan(payload, depth + 1) if payload.strip() else None
+                if reason:
+                    return reason
     return None
 
 
