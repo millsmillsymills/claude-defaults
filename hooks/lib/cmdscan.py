@@ -31,6 +31,9 @@ _OPERATORS = {"&&", "||", ";", "|", "&", "\n", "(", ")"}
 # arrives as `|\n`, `&&\n`, or `\n\n`; a token made up only of these chars is a
 # separator even when it isn't a member of `_OPERATORS` verbatim.
 _SEPARATOR_CHARS = frozenset("&|;\n()")
+# `<(` and `>(` open a process substitution; the command inside runs on its own,
+# so the token ends the current segment like `(` does.
+_PROC_SUBST_CHARS = _SEPARATOR_CHARS | {"<", ">"}
 _SHELL_WRAPPERS = {"bash", "sh", "zsh", "dash", "ksh"}
 # Redirection operators consume the following token (their target), which is not
 # an argument of the command. Dropping the pair keeps a redirect target like
@@ -229,11 +232,18 @@ def tokenize(cmd: str) -> list[str]:
     return list(lex)
 
 
+def _is_separator(token: str) -> bool:
+    """True if `token` ends one command segment and begins the next."""
+    if token in _OPERATORS or set(token) <= _SEPARATOR_CHARS:
+        return True
+    return "(" in token and set(token) <= _PROC_SUBST_CHARS
+
+
 def segments(tokens: list[str]):
     """Split a token list into command segments on shell operators."""
     seg: list[str] = []
     for token in tokens:
-        if token in _OPERATORS or set(token) <= _SEPARATOR_CHARS:
+        if _is_separator(token):
             if seg:
                 yield seg
                 seg = []
@@ -282,6 +292,38 @@ def nested_payloads(seg: list[str]):
             yield payload
 
 
+def substitution_payloads(token: str):
+    """Yield the command strings inside `$(...)` and backticks within `token`.
+
+    shlex keeps a quoted `"$(...)"` or `"`...`"` as part of one word token, yet
+    the shell still runs the command inside it. Each body is yielded for the
+    caller to re-scan. An unterminated body runs to the end of the token, and a
+    nested `$(` stays inside its outer body for the recursive scan to reach.
+    Single-quoted text is literal in the shell but indistinguishable here once
+    shlex drops the quotes, so it is scanned too (over-blocking, never under).
+    """
+    i = 0
+    while i < len(token):
+        if token.startswith("$(", i):
+            depth, j = 1, i + 2
+            while j < len(token) and depth:
+                if token[j] == "(":
+                    depth += 1
+                elif token[j] == ")":
+                    depth -= 1
+                j += 1
+            yield token[i + 2 : j - 1 if depth == 0 else j]
+            i = j
+        elif token[i] == "`":
+            end = token.find("`", i + 1)
+            if end == -1:
+                end = len(token)
+            yield token[i + 1 : end]
+            i = end + 1
+        else:
+            i += 1
+
+
 def fallback_payload(seg: list[str]) -> str:
     """The wrapped command string a de-quoted `bash -c`/`eval` segment carries.
 
@@ -315,7 +357,7 @@ def _fallback_segments(cmd: str, depth: int = 0, max_depth: int = _MAX_DEPTH):
     if depth > max_depth:
         raise DepthLimitExceeded(f"wrapper nesting exceeded {max_depth} levels")
     cleaned = cmd.replace('"', " ").replace("'", " ")
-    for piece in re.split(r"&&|\|\||[;|&\n()]", cleaned):
+    for piece in re.split(r"&&|\|\||[;|&\n()`]", cleaned):
         seg = piece.split()
         if not seg:
             continue
@@ -329,8 +371,9 @@ def iter_segments(cmd: str, depth: int = 0, max_depth: int = _MAX_DEPTH):
     """Yield every command segment in `cmd`, recursing into wrapped payloads.
 
     Each yielded value is a token list (one command invocation). Payloads
-    carried by `bash -c`/`eval`/... are unwrapped and their segments yielded
-    too, so a guard sees the real command regardless of wrapping. Nesting past
+    carried by `bash -c`/`eval`/... and the bodies of `$(...)`/backtick
+    substitutions are unwrapped and their segments yielded too, so a guard sees
+    the real command regardless of wrapping. Nesting past
     `max_depth` raises `DepthLimitExceeded` -- the inner command would otherwise
     go unscanned, so the caller must fail closed rather than allow it.
     """
@@ -345,3 +388,7 @@ def iter_segments(cmd: str, depth: int = 0, max_depth: int = _MAX_DEPTH):
         yield seg
         for payload in nested_payloads(seg):
             yield from iter_segments(payload, depth + 1, max_depth)
+        for token in seg:
+            for payload in substitution_payloads(token):
+                if payload.strip():
+                    yield from iter_segments(payload, depth + 1, max_depth)

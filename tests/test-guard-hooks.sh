@@ -79,6 +79,20 @@ expect_block "$PUSH" "bash -c 'git push origin main'" "push main wrapped in bash
 expect_block "$PUSH" $'echo x\ngit push origin main' "push main after newline"
 expect_allow "$PUSH" $'echo x\ngit push origin feature' "push feature after newline ok"
 
+# Substitutions: the body of $(...), backticks, <(...) and >(...) runs as a command.
+expect_block "$RMRF" 'cat <(rm -rf ./build)' "rm-rf in process substitution"
+expect_block "$RMRF" 'tee >(rm -rf ./build)' "rm-rf in output process substitution"
+# shellcheck disable=SC2016 # the hook must see the unexpanded substitution
+expect_block "$RMRF" 'echo "$(rm -rf ./build)"' "rm-rf in quoted command substitution"
+# shellcheck disable=SC2016 # the hook must see the unexpanded substitution
+expect_block "$RMRF" 'echo "`rm -rf ./build`"' "rm-rf in quoted backticks"
+# shellcheck disable=SC2016 # the hook must see the unexpanded substitution
+expect_block "$PUSH" 'echo "$(git push origin main)"' "push main in quoted command substitution"
+expect_block "$PUSH" 'cat <(git push origin main)' "push main in process substitution"
+# shellcheck disable=SC2016 # the hook must see the unexpanded substitution
+expect_allow "$RMRF" 'echo "$(date)"' "rm-rf benign command substitution"
+expect_allow "$RMRF" 'diff <(ls a) <(ls b)' "rm-rf benign process substitution"
+
 # === H2: safety-block.py -- destructive commands, incl. wrapped payloads ===
 SAFETY="hooks/safety-block.py"
 expect_block "$SAFETY" 'rm -rf /Users/somebody' "safety combined root"
@@ -104,6 +118,9 @@ expect_block "$SAFETY" "bash -c 'rm -rf /'" "safety bash -c rm-rf"
 expect_block "$SAFETY" "sh -c 'mkfs.ext4 /dev/sda'" "safety sh -c mkfs"
 expect_block "$SAFETY" "eval 'dd if=/dev/zero of=/dev/disk2'" "safety eval dd"
 expect_block "$SAFETY" "bash -c ':(){ :|:& };:'" "safety bash -c fork bomb"
+expect_block "$SAFETY" 'cat <(rm -rf /etc)' "safety process substitution"
+# shellcheck disable=SC2016 # the hook must see the unexpanded substitution
+expect_block "$SAFETY" 'echo "$(rm -rf /etc)"' "safety quoted command substitution"
 # A quoted pattern that is only echoed (not executed) stays allowed even nested.
 expect_allow "$SAFETY" "bash -c 'echo \"rm -rf /\"'" "safety bash -c echo literal"
 # #52: combined short-flag wrappers (-lc/-ec/-xc/-ic) must not smuggle a payload.

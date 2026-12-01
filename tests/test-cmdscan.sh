@@ -28,6 +28,20 @@ except ValueError:
 segs = list(c.segments(["echo", "ok", "&&", "rm", "-rf", "x"]))
 check(segs == [["echo", "ok"], ["rm", "-rf", "x"]], "segments on &&")
 
+# Process substitution starts its own segment; command substitution bodies are re-scanned.
+check(list(c.segments(c.tokenize("cat <(ls x)"))) == [["cat"], ["ls", "x"]], "segments on <(")
+check(list(c.segments(c.tokenize("tee >(wc -l)"))) == [["tee"], ["wc", "-l"]], "segments on >(")
+check(list(c.substitution_payloads("a$(b c)d")) == ["b c"], "substitution $()")
+check(list(c.substitution_payloads("`b c`")) == ["b c"], "substitution backticks")
+check(list(c.substitution_payloads("$(a $(b))")) == ["a $(b)"], "substitution nested keeps inner")
+check(list(c.substitution_payloads("$(a")) == ["a"], "substitution unterminated")
+check(list(c.substitution_payloads("plain")) == [], "substitution none")
+segs = list(c.iter_segments('echo "$(ls x)"'))
+check(["ls", "x"] in segs, "iter_segments re-scans quoted $()")
+segs = list(c.iter_segments('echo "`ls x`"'))
+check(["ls", "x"] in segs, "iter_segments re-scans quoted backticks")
+check(list(c.iter_segments("cat < file")) == [["cat", "<", "file"]], "plain redirect is not a separator")
+
 # command_start skips launchers, env assignments, brace groups, arg-launchers.
 check(c.command_start(["sudo", "rm", "-rf"]) == 1, "command_start sudo")
 check(c.command_start(["FOO=1", "env", "rm"]) == 2, "command_start env-assign + env")

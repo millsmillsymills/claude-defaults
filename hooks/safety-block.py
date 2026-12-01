@@ -40,6 +40,7 @@ from cmdscan import (  # noqa: E402  # ty: ignore[unresolved-import]
     rm_invocation as _rm_invocation,
     segments as _segments,
     strip_redirects as _strip_redirects,
+    substitution_payloads as _substitution_payloads,
     tokenize as _tokenize,
 )
 from guard_io import (  # noqa: E402  # ty: ignore[unresolved-import]
@@ -507,7 +508,7 @@ def _fallback_scan(cmd: str, depth: int = 0) -> str | None:
     if depth > _MAX_DEPTH:
         raise _DepthLimitExceeded(f"wrapper nesting exceeded {_MAX_DEPTH} levels")
     cleaned = cmd.replace('"', " ").replace("'", " ")
-    for piece in re.split(r"&&|\|\||[;|&\n()]", cleaned):
+    for piece in re.split(r"&&|\|\||[;|&\n()`]", cleaned):
         seg = piece.split()
         if not seg:
             continue
@@ -547,6 +548,11 @@ def scan(cmd: str, depth: int = 0) -> str | None:
             reason = scan(payload, depth + 1)
             if reason:
                 return reason
+        for token in seg:
+            for payload in _substitution_payloads(token):
+                reason = scan(payload, depth + 1) if payload.strip() else None
+                if reason:
+                    return reason
     return None
 
 
