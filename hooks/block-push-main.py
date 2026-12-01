@@ -11,6 +11,11 @@ push goes to a protected branch and is blocked.
 
 Does NOT cover force-push or production branches -- that's safety-block.py's job.
 
+Opt-out: a repo whose root is listed in ~/.claude/push-main-allowlist (one
+absolute path per line, `#` comments) may push to main/master. The list lives
+outside every repo so a repo cannot exempt itself, and the exemption applies
+only when git targets the cwd's repo (no -C/--git-dir/--work-tree redirect).
+
 Exit 2 blocks; exit 0 allows. Malformed input fails open; a matcher crash fails
 closed and is logged loudly, mirroring safety-block.py.
 """
@@ -43,6 +48,7 @@ class _BranchResolutionError(Exception):
 
 
 _PROTECTED = ("main", "master")
+_ALLOWLIST_NAME = "push-main-allowlist"
 # git-level options (before the `push` subcommand) that consume the next token
 # as their value, so it must be skipped when locating `push`.
 _GIT_OPTS_WITH_VALUE = {
@@ -153,6 +159,61 @@ def _refspecs(args: list[str]) -> list[str]:
     return refspecs
 
 
+def _allowlisted_roots() -> set[Path]:
+    """Repo roots from ~/.claude/push-main-allowlist; empty if the file is absent."""
+    path = Path.home() / ".claude" / _ALLOWLIST_NAME
+    try:
+        text = path.read_text()
+    except FileNotFoundError:
+        return set()
+    roots: set[Path] = set()
+    for raw in text.splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if line:
+            roots.add(Path(line).expanduser().resolve())
+    return roots
+
+
+def _cwd_repo_root() -> Path | None:
+    """Top level of the cwd's repo, or None if it cannot be resolved."""
+    try:
+        out = subprocess.run(
+            ["git", "rev-parse", "--show-toplevel"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if out.returncode != 0 or not out.stdout.strip():
+        return None
+    return Path(out.stdout.strip()).resolve()
+
+
+def _redirects_repo(seg: list[str]) -> bool:
+    """True if git-level options point git at a repo other than the cwd's."""
+    i = command_index(seg, "git")
+    for token in seg[i + 1 :]:
+        if token == "push":
+            return False
+        if token in ("-C", "--git-dir", "--work-tree") or token.startswith(
+            ("--git-dir=", "--work-tree=")
+        ):
+            return True
+    return False
+
+
+def _is_allowlisted(seg: list[str]) -> bool:
+    """True if this push targets a repo listed in the push-main allowlist."""
+    if _redirects_repo(seg):
+        return False
+    roots = _allowlisted_roots()
+    if not roots:
+        return False
+    return _cwd_repo_root() in roots
+
+
 def _is_push_to_protected(seg: list[str]) -> bool:
     """True if `seg` is a `git push` reaching main/master, bare push included."""
     args = _push_args(seg)
@@ -163,9 +224,11 @@ def _is_push_to_protected(seg: list[str]) -> bool:
         return True
     refspecs = _refspecs(args)
     if refspecs:
-        return any(_push_dest(r) in _PROTECTED for r in refspecs)
-    # Bare push (no refspec): the current branch is the destination.
-    return _current_branch() in _PROTECTED
+        protected = any(_push_dest(r) in _PROTECTED for r in refspecs)
+    else:
+        # Bare push (no refspec): the current branch is the destination.
+        protected = _current_branch() in _PROTECTED
+    return protected and not _is_allowlisted(seg)
 
 
 def scan(cmd: str) -> bool:

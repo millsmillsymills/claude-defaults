@@ -293,6 +293,44 @@ git -C "$bare_repo" checkout -q -b feature
   fail_msg "push: bare 'git push' on feature was blocked (expected allow)"
 rm -rf "$bare_repo"
 
+# === push-main allowlist: ~/.claude/push-main-allowlist exempts listed repo roots ===
+allow_home=$(mktemp -d)
+allowed_repo=$(mktemp -d)
+other_repo=$(mktemp -d)
+for r in "$allowed_repo" "$other_repo"; do
+  git -C "$r" init -q -b main &&
+    git -C "$r" -c user.email=test@example.com -c user.name=test \
+      commit -q --allow-empty -m init
+done
+mkdir -p "$allow_home/.claude"
+printf '# journal repos\n  %s  # trailing comment\n' "$allowed_repo" \
+  >"$allow_home/.claude/push-main-allowlist"
+allow_rc() { # repo cmd
+  jq -nc --arg c "$2" '{tool_name:"Bash", tool_input:{command:$c}}' |
+    (cd "$1" && HOME="$allow_home" "$PWD_HOOK/block-push-main.py") >/dev/null 2>&1
+  echo $?
+}
+[ "$(allow_rc "$allowed_repo" 'git push origin main')" = "0" ] ||
+  fail_msg "allowlist: push to main from a listed repo was blocked"
+[ "$(allow_rc "$allowed_repo" 'git push')" = "0" ] ||
+  fail_msg "allowlist: bare push on main from a listed repo was blocked"
+[ "$(allow_rc "$other_repo" 'git push origin main')" = "2" ] ||
+  fail_msg "allowlist: push to main from an unlisted repo was allowed"
+[ "$(allow_rc "$allowed_repo" "git -C $other_repo push origin main")" = "2" ] ||
+  fail_msg "allowlist: git -C redirect out of a listed repo was allowed"
+[ "$(allow_rc "$allowed_repo" "git --git-dir=$other_repo/.git push origin main")" = "2" ] ||
+  fail_msg "allowlist: --git-dir redirect out of a listed repo was allowed"
+[ "$(allow_rc "$allowed_repo" 'git push --all origin')" = "2" ] ||
+  fail_msg "allowlist: push --all from a listed repo was allowed"
+trash_home=$(mktemp -d)
+[ "$(
+  jq -nc '{tool_name:"Bash", tool_input:{command:"git push origin main"}}' |
+    (cd "$allowed_repo" && HOME="$trash_home" "$PWD_HOOK/block-push-main.py") >/dev/null 2>&1
+  echo $?
+)" = "2" ] ||
+  fail_msg "allowlist: missing allowlist file did not block"
+rm -rf "$allow_home" "$allowed_repo" "$other_repo" "$trash_home"
+
 # === #132: residual fail-open / under-block gaps in the shared tokenizer ===
 # Item 1: nesting past _MAX_DEPTH (5) must fail closed, not silently allow. A
 # benign command 6 levels deep is the clean signal -- before the fix it was
