@@ -41,9 +41,16 @@ _SHELL_WRAPPERS = {"bash", "sh", "zsh", "dash", "ksh"}
 _REDIRECTS = {">", ">>", "<", "<<", "<<<", "&>", ">&", "1>", "1>>", "2>", "2>>"}
 _MAX_DEPTH = 5
 _RE_BACKTICK = re.compile(r"`([^`]*)`")
-_RE_DATA_SINK = re.compile(r"^\s*(git|gh)\s")
-_RE_LITERAL_HEREDOC = re.compile(
-    r"\bcat[ \t]+<<-?[ \t]*(['\"])([A-Za-z_]\w*)\1([^\n]*)\n"
+# Words with no shell-active characters: bare words, or double-quoted text
+# without `$`, backticks or backslashes. Anything else rules out the shape.
+_SIMPLE_WORDS = r'(?:[\w./:=@%+,-]+|"[\w ./:=@%+,#!?-]*"|[ \t]+)*'
+_RE_LITERAL_HEREDOC_CMD = re.compile(
+    r"[ \t]*(?:git|gh)[ \t]"
+    + _SIMPLE_WORDS
+    + r'"\$\(cat <<([\'"])([A-Za-z_]\w*)\1\n(.*)\n\2\n\)"'
+    + _SIMPLE_WORDS
+    + r"\s*",
+    re.S,
 )
 
 # Launcher prefixes that delegate to the command that follows. Skipping them
@@ -323,33 +330,24 @@ def backtick_payloads(cmd: str) -> list[str]:
 
 
 def strip_literal_heredocs(cmd: str) -> str:
-    """Drop `cat <<'X'` heredoc bodies from a `git`/`gh` command.
+    """Drop the literal heredoc body from one exact commit-message shape.
 
-    Agents pass commit messages and PR bodies as `"$(cat <<'EOF' ... EOF)"`.
-    With a quoted delimiter the body is literal text, so scanning its lines as
-    commands blocks any message that merely mentions a dangerous command. The
-    body is kept (and scanned) unless the whole command is `git`/`gh`, the
-    heredoc feeds `cat`, its delimiter is quoted, and nothing on the `cat` line
-    pipes the text onward -- a body fed to a shell or `bash -c` still runs.
+    Agents pass commit messages and PR bodies as
+    `git ... "$(cat <<'EOF'\n...\nEOF\n)" ...`. With a quoted delimiter the
+    body is text, so scanning its lines as commands blocks any message that
+    merely mentions a dangerous command. Only that exact shape qualifies: the
+    whole command is one `git`/`gh` invocation whose other words carry no shell
+    syntax at all, the substitution is nothing but `cat` with the heredoc, and
+    no body line could end the heredoc early. Anything else -- a separator, a
+    pipe or redirect, `eval`/`bash -c`, a second heredoc -- is scanned in full.
     """
-    if not _RE_DATA_SINK.match(cmd):
+    m = _RE_LITERAL_HEREDOC_CMD.fullmatch(cmd)
+    if m is None:
         return cmd
-    out: list[str] = []
-    pos = 0
-    while True:
-        m = _RE_LITERAL_HEREDOC.search(cmd, pos)
-        if m is None:
-            break
-        out.append(cmd[pos : m.end()])
-        pos = m.end()
-        if "|" in m.group(3):
-            continue
-        terminator = re.compile(rf"^[ \t]*{re.escape(m.group(2))}[ \t]*$", re.M)
-        close = terminator.search(cmd, pos)
-        if close is not None:
-            pos = close.start()
-    out.append(cmd[pos:])
-    return "".join(out)
+    delimiter, body = m.group(2), m.group(3)
+    if any(line.strip() == delimiter for line in body.split("\n")):
+        return cmd
+    return cmd[: m.start(3)] + cmd[m.end(3) :]
 
 
 def fallback_payload(seg: list[str]) -> str:

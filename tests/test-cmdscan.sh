@@ -45,6 +45,9 @@ for keep in [
     "git commit -m \"$(cat <<'EOF' | sh\nls x\nEOF\n)\"",
     "git commit -m \"$(cat <<EOF\nls x\nEOF\n)\"",
     "git commit -m \"$(cat <<'EOF'\nls x\n)\"",
+    "git status; eval \"$(cat <<'EOF'\nls x\nEOF\n)\"",
+    "git commit -m \"$(cat <<'EOF'\na\nEOF\nls x\nEOF\n)\"",
+    "git commit -m \"$(cat <<'EOF'\nls x\nEOF\n)\" && ls y",
 ]:
     check(c.strip_literal_heredocs(keep) == keep, f"heredoc kept: {keep!r}")
 segs = list(c.iter_segments('echo "$(ls x)"'))

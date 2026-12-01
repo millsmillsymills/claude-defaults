@@ -104,6 +104,17 @@ expect_allow "$RMRF" $'gh pr create --title t --body "$(cat <<\'EOF\'\nThe hook 
 expect_allow "$PUSH" $'gh pr create --title t --body "$(cat <<\'EOF\'\ngit push origin main\nEOF\n)"' "push main line in a heredoc PR body"
 expect_block "$RMRF" $'bash -c "$(cat <<\'EOF\'\nrm -rf ./build\nEOF\n)"' "rm-rf in a heredoc run by bash -c"
 expect_block "$RMRF" $'git commit -m "$(cat <<\'EOF\' | sh\nrm -rf ./build\nEOF\n)"' "rm-rf in a heredoc piped to sh"
+# Only the exact single-command shape is treated as text; anything that runs the body is scanned.
+expect_block "$RMRF" $'git status; eval "$(cat <<\'EOF\'\nrm -rf ./build\nEOF\n)"' "rm-rf in a heredoc passed to eval after git"
+expect_block "$PUSH" $'git status; eval "$(cat <<\'EOF\'\ngit push origin main\nEOF\n)"' "push main in a heredoc passed to eval after git"
+expect_block "$RMRF" $'git status && bash -c "$(cat <<\'EOF\'\nrm -rf ./build\nEOF\n)"' "rm-rf in a heredoc run by bash -c after git"
+expect_block "$RMRF" $'git status\ncat <<\'EOF\' > >(sh)\nrm -rf ./build\nEOF' "rm-rf in a heredoc redirected to a shell"
+expect_block "$RMRF" $'git status; cat <<\'EOF\' \\\n| sh\nrm -rf ./build\nEOF' "rm-rf in a heredoc piped on a continuation line"
+expect_block "$RMRF" $'git status; cat <<\'EOF\' > /tmp/x; sh /tmp/x\nrm -rf ./build\nEOF' "rm-rf in a heredoc written then run"
+expect_block "$RMRF" $'git status; source <(cat <<\'EOF\'\nrm -rf ./build\nEOF\n)' "rm-rf in a heredoc sourced after git"
+expect_block "$RMRF" $'git commit -m "$(cat <<\'EOF\'\nmsg\nEOF\nrm -rf ./build\nEOF\n)"' "rm-rf after an early heredoc terminator"
+expect_block "$RMRF" $'git commit -m "$(cat <<-\'EOF\'\nrm -rf ./build\nEOF\n)"' "rm-rf in a <<- heredoc"
+expect_allow "$RMRF" $'git commit -q -m "$(cat <<\'EOF\'\nWhy rm -rf ./build is blocked.\nEOF\n)"' "rm-rf mentioned in a heredoc commit with flags"
 expect_block "$RMRF" $'git commit -m "$(cat <<\'EOF\'\nmsg\nEOF\n)" && rm -rf ./build' "rm-rf after a heredoc commit"
 # shellcheck disable=SC2016 # the hook must see the unexpanded substitution
 expect_allow "$RMRF" 'echo "$(date)"' "rm-rf benign command substitution"
