@@ -47,6 +47,8 @@ echo '{"tool_input":{"command":"rm -rf /tmp"}}' | hooks/block-rm-rf.py
 
 Blocks `git push <remote> main`/`master` -- any explicit refspec whose destination is a protected branch, and a *bare* `git push` when the current branch is main/master. Shares the `cmdscan` tokenizer (wrapped/unspaced forms covered). Does NOT cover force-push or production branches -- that's `safety-block.py`'s job.
 
+Per-repo opt-out: `~/.claude/push-main-allowlist` pairs an absolute repo root with the one push URL that repo may push main to, one `<root> <push-url>` pair per line (`#` comments; relative or malformed lines are ignored). A repo's own contents cannot add it to the list, though anything that can write files under `~/.claude` can. The hook cannot see shell state, so the exemption is deliberately narrow: the whole command must be one `git push <remote> <refspec>...` (no other segment, wrapper, env prefix or git-level option), every argument made of plain characters (no shell expansion, no `+` force refspec), flags limited to `-u`/`--set-upstream`/`-q`/`--quiet`/`-v`/`--verbose`, every resolved push URL of `<remote>` equal to the listed URL, no `GIT_DIR`/`GIT_WORK_TREE`/`GIT_COMMON_DIR`/`GIT_CONFIG*` variable in the environment, and the envelope's `cwd` and the hook's own cwd resolving to the listed root. A bare `git push` is never exempt. Anything else is blocked as before.
+
 ### `safety-block.py` (PreToolUse Bash, exit 2)
 
 Tokenizes the command with the shared `cmdscan` parser and matches patterns against the segments, so a payload hidden inside `bash -c '...'`, `sh -c '...'`, or `eval '...'`, and commands after unspaced separators (`true;mkfs ...`), are unwrapped and checked too. Hard-blocks these destructive patterns:
