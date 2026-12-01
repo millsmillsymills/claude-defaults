@@ -40,6 +40,11 @@ _SHELL_WRAPPERS = {"bash", "sh", "zsh", "dash", "ksh"}
 # `> /var/log/x` from being mistaken for a command operand.
 _REDIRECTS = {">", ">>", "<", "<<", "<<<", "&>", ">&", "1>", "1>>", "2>", "2>>"}
 _MAX_DEPTH = 5
+_RE_BACKTICK = re.compile(r"`([^`]*)`")
+_RE_DATA_SINK = re.compile(r"^\s*(git|gh)\s")
+_RE_LITERAL_HEREDOC = re.compile(
+    r"\bcat[ \t]+<<-?[ \t]*(['\"])([A-Za-z_]\w*)\1([^\n]*)\n"
+)
 
 # Launcher prefixes that delegate to the command that follows. Skipping them
 # stops `command rm`, `env git`, `sudo rm` (etc.) from hiding the real command
@@ -293,35 +298,58 @@ def nested_payloads(seg: list[str]):
 
 
 def substitution_payloads(token: str):
-    """Yield the command strings inside `$(...)` and backticks within `token`.
+    """Yield the text after the first `$(` in `token`, for the caller to re-scan.
 
-    shlex keeps a quoted `"$(...)"` or `"`...`"` as part of one word token, yet
-    the shell still runs the command inside it. Each body is yielded for the
-    caller to re-scan. An unterminated body runs to the end of the token, and a
-    nested `$(` stays inside its outer body for the recursive scan to reach.
-    Single-quoted text is literal in the shell but indistinguishable here once
-    shlex drops the quotes, so it is scanned too (over-blocking, never under).
+    shlex keeps a quoted `"$(...)"` inside one word token, yet the shell still
+    runs the command in it. The body is deliberately not cut at a matching `)`:
+    quotes, escapes and `case` patterns make paren matching unreliable, and an
+    early cut would leave the rest of the body unscanned. Re-scanning the whole
+    remainder over-blocks rather than under-blocks, and `(`/`)` are separators,
+    so each command inside still lands in a segment of its own.
     """
-    i = 0
-    while i < len(token):
-        if token.startswith("$(", i):
-            depth, j = 1, i + 2
-            while j < len(token) and depth:
-                if token[j] == "(":
-                    depth += 1
-                elif token[j] == ")":
-                    depth -= 1
-                j += 1
-            yield token[i + 2 : j - 1 if depth == 0 else j]
-            i = j
-        elif token[i] == "`":
-            end = token.find("`", i + 1)
-            if end == -1:
-                end = len(token)
-            yield token[i + 1 : end]
-            i = end + 1
-        else:
-            i += 1
+    i = token.find("$(")
+    if i != -1:
+        yield token[i + 2 :]
+
+
+def backtick_payloads(cmd: str) -> list[str]:
+    """The bodies of backtick substitutions in the raw command string.
+
+    Read before tokenizing because shlex splits an unquoted body at its spaces.
+    Single-quoted backticks are literal in the shell but scanned anyway
+    (over-blocking, never under).
+    """
+    return [body for body in _RE_BACKTICK.findall(cmd) if body.strip()]
+
+
+def strip_literal_heredocs(cmd: str) -> str:
+    """Drop `cat <<'X'` heredoc bodies from a `git`/`gh` command.
+
+    Agents pass commit messages and PR bodies as `"$(cat <<'EOF' ... EOF)"`.
+    With a quoted delimiter the body is literal text, so scanning its lines as
+    commands blocks any message that merely mentions a dangerous command. The
+    body is kept (and scanned) unless the whole command is `git`/`gh`, the
+    heredoc feeds `cat`, its delimiter is quoted, and nothing on the `cat` line
+    pipes the text onward -- a body fed to a shell or `bash -c` still runs.
+    """
+    if not _RE_DATA_SINK.match(cmd):
+        return cmd
+    out: list[str] = []
+    pos = 0
+    while True:
+        m = _RE_LITERAL_HEREDOC.search(cmd, pos)
+        if m is None:
+            break
+        out.append(cmd[pos : m.end()])
+        pos = m.end()
+        if "|" in m.group(3):
+            continue
+        terminator = re.compile(rf"^[ \t]*{re.escape(m.group(2))}[ \t]*$", re.M)
+        close = terminator.search(cmd, pos)
+        if close is not None:
+            pos = close.start()
+    out.append(cmd[pos:])
+    return "".join(out)
 
 
 def fallback_payload(seg: list[str]) -> str:
@@ -357,7 +385,7 @@ def _fallback_segments(cmd: str, depth: int = 0, max_depth: int = _MAX_DEPTH):
     if depth > max_depth:
         raise DepthLimitExceeded(f"wrapper nesting exceeded {max_depth} levels")
     cleaned = cmd.replace('"', " ").replace("'", " ")
-    for piece in re.split(r"&&|\|\||[;|&\n()`]", cleaned):
+    for piece in re.split(r"&&|\|\||[;|&\n()]", cleaned):
         seg = piece.split()
         if not seg:
             continue
@@ -379,6 +407,9 @@ def iter_segments(cmd: str, depth: int = 0, max_depth: int = _MAX_DEPTH):
     """
     if depth > max_depth:
         raise DepthLimitExceeded(f"wrapper nesting exceeded {max_depth} levels")
+    cmd = strip_literal_heredocs(cmd)
+    for payload in backtick_payloads(cmd):
+        yield from iter_segments(payload, depth + 1, max_depth)
     try:
         tokens = tokenize(cmd)
     except ValueError:

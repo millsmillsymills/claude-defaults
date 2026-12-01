@@ -90,6 +90,22 @@ expect_block "$RMRF" 'echo "`rm -rf ./build`"' "rm-rf in quoted backticks"
 expect_block "$PUSH" 'echo "$(git push origin main)"' "push main in quoted command substitution"
 expect_block "$PUSH" 'cat <(git push origin main)' "push main in process substitution"
 # shellcheck disable=SC2016 # the hook must see the unexpanded substitution
+# shellcheck disable=SC2016 # the hook must see the unexpanded substitution
+expect_block "$RMRF" "echo \"\$(echo ')' ; rm -rf ./build)\"" "rm-rf after a quoted ) in a substitution"
+# shellcheck disable=SC2016 # the hook must see the unexpanded substitution
+expect_block "$RMRF" 'echo "$(case x in x) rm -rf ./build;; esac)"' "rm-rf in a case arm in a substitution"
+# shellcheck disable=SC2016 # the hook must see the unexpanded substitution
+expect_block "$RMRF" 'echo `rm -rf ./build`' "rm-rf in unquoted backticks"
+# shellcheck disable=SC2016 # the hook must see the unexpanded substitution
+expect_block "$PUSH" "echo \"\$(echo ')' ; git push origin main)\"" "push main after a quoted ) in a substitution"
+# A literal heredoc message or PR body that only mentions a command stays allowed.
+expect_allow "$RMRF" $'git commit -m "$(cat <<\'EOF\'\nDocument why rm -rf ./build is blocked.\nEOF\n)"' "rm-rf mentioned in a heredoc commit message"
+expect_allow "$RMRF" $'gh pr create --title t --body "$(cat <<\'EOF\'\nThe hook doesn\'t miss `rm -rf ./build` any more.\nEOF\n)"' "rm-rf code span in a heredoc PR body"
+expect_allow "$PUSH" $'gh pr create --title t --body "$(cat <<\'EOF\'\ngit push origin main\nEOF\n)"' "push main line in a heredoc PR body"
+expect_block "$RMRF" $'bash -c "$(cat <<\'EOF\'\nrm -rf ./build\nEOF\n)"' "rm-rf in a heredoc run by bash -c"
+expect_block "$RMRF" $'git commit -m "$(cat <<\'EOF\' | sh\nrm -rf ./build\nEOF\n)"' "rm-rf in a heredoc piped to sh"
+expect_block "$RMRF" $'git commit -m "$(cat <<\'EOF\'\nmsg\nEOF\n)" && rm -rf ./build' "rm-rf after a heredoc commit"
+# shellcheck disable=SC2016 # the hook must see the unexpanded substitution
 expect_allow "$RMRF" 'echo "$(date)"' "rm-rf benign command substitution"
 expect_allow "$RMRF" 'diff <(ls a) <(ls b)' "rm-rf benign process substitution"
 

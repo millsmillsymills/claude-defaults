@@ -49,7 +49,7 @@ Blocks `git push <remote> main`/`master` -- any explicit refspec whose destinati
 
 ### `safety-block.py` (PreToolUse Bash, exit 2)
 
-Tokenizes the command with the shared `cmdscan` parser and matches patterns against the segments, so a payload hidden inside `bash -c '...'`, `sh -c '...'`, or `eval '...'`, and commands after unspaced separators (`true;mkfs ...`), are unwrapped and checked too, as are the bodies of `$(...)`, backtick, `<(...)` and `>(...)` substitutions. Hard-blocks these destructive patterns:
+Tokenizes the command with the shared `cmdscan` parser and matches patterns against the segments, so a payload hidden inside `bash -c '...'`, `sh -c '...'`, or `eval '...'`, and commands after unspaced separators (`true;mkfs ...`), are unwrapped and checked too, as are the bodies of `$(...)`, backtick, `<(...)` and `>(...)` substitutions. The body of a quoted-delimiter `cat <<'X'` heredoc in a `git`/`gh` command (a commit message or PR body) is treated as text, unless the heredoc is piped onward. Hard-blocks these destructive patterns:
 
 | Category | Pattern |
 |---|---|

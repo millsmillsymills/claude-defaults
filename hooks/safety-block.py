@@ -40,6 +40,8 @@ from cmdscan import (  # noqa: E402  # ty: ignore[unresolved-import]
     rm_invocation as _rm_invocation,
     segments as _segments,
     strip_redirects as _strip_redirects,
+    backtick_payloads as _backtick_payloads,
+    strip_literal_heredocs as _strip_literal_heredocs,
     substitution_payloads as _substitution_payloads,
     tokenize as _tokenize,
 )
@@ -508,7 +510,7 @@ def _fallback_scan(cmd: str, depth: int = 0) -> str | None:
     if depth > _MAX_DEPTH:
         raise _DepthLimitExceeded(f"wrapper nesting exceeded {_MAX_DEPTH} levels")
     cleaned = cmd.replace('"', " ").replace("'", " ")
-    for piece in re.split(r"&&|\|\||[;|&\n()`]", cleaned):
+    for piece in re.split(r"&&|\|\||[;|&\n()]", cleaned):
         seg = piece.split()
         if not seg:
             continue
@@ -536,6 +538,11 @@ def scan(cmd: str, depth: int = 0) -> str | None:
     # per-segment check could never see the whole thing.
     if _RE_FORK_BOMB.match(cmd):
         return "fork bomb pattern detected."
+    cmd = _strip_literal_heredocs(cmd)
+    for payload in _backtick_payloads(cmd):
+        reason = scan(payload, depth + 1)
+        if reason:
+            return reason
     try:
         tokens = _tokenize(cmd)
     except ValueError:

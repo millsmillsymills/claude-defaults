@@ -31,15 +31,28 @@ check(segs == [["echo", "ok"], ["rm", "-rf", "x"]], "segments on &&")
 # Process substitution starts its own segment; command substitution bodies are re-scanned.
 check(list(c.segments(c.tokenize("cat <(ls x)"))) == [["cat"], ["ls", "x"]], "segments on <(")
 check(list(c.segments(c.tokenize("tee >(wc -l)"))) == [["tee"], ["wc", "-l"]], "segments on >(")
-check(list(c.substitution_payloads("a$(b c)d")) == ["b c"], "substitution $()")
-check(list(c.substitution_payloads("`b c`")) == ["b c"], "substitution backticks")
-check(list(c.substitution_payloads("$(a $(b))")) == ["a $(b)"], "substitution nested keeps inner")
+check(list(c.substitution_payloads("a$(b c)d")) == ["b c)d"], "substitution keeps the remainder")
+check(list(c.substitution_payloads("$(a $(b))")) == ["a $(b))"], "substitution nested")
 check(list(c.substitution_payloads("$(a")) == ["a"], "substitution unterminated")
 check(list(c.substitution_payloads("plain")) == [], "substitution none")
+check(c.backtick_payloads("echo `ls x` y `pwd`") == ["ls x", "pwd"], "backtick spans in raw string")
+check(c.backtick_payloads("echo `` x") == [], "empty backticks")
+body = "git commit -m \"$(cat <<'EOF'\nquote ls x here\nEOF\n)\""
+check("quote" not in c.strip_literal_heredocs(body), "git heredoc body dropped")
+check(c.strip_literal_heredocs(body).endswith("EOF\n)\""), "heredoc terminator kept")
+for keep in [
+    "bash -c \"$(cat <<'EOF'\nls x\nEOF\n)\"",
+    "git commit -m \"$(cat <<'EOF' | sh\nls x\nEOF\n)\"",
+    "git commit -m \"$(cat <<EOF\nls x\nEOF\n)\"",
+    "git commit -m \"$(cat <<'EOF'\nls x\n)\"",
+]:
+    check(c.strip_literal_heredocs(keep) == keep, f"heredoc kept: {keep!r}")
 segs = list(c.iter_segments('echo "$(ls x)"'))
 check(["ls", "x"] in segs, "iter_segments re-scans quoted $()")
 segs = list(c.iter_segments('echo "`ls x`"'))
 check(["ls", "x"] in segs, "iter_segments re-scans quoted backticks")
+segs = list(c.iter_segments("echo `ls x`"))
+check(["ls", "x"] in segs, "iter_segments re-scans unquoted backticks")
 check(list(c.iter_segments("cat < file")) == [["cat", "<", "file"]], "plain redirect is not a separator")
 
 # command_start skips launchers, env assignments, brace groups, arg-launchers.
