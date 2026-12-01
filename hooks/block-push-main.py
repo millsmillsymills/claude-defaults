@@ -11,22 +11,20 @@ push goes to a protected branch and is blocked.
 
 Does NOT cover force-push or production branches -- that's safety-block.py's job.
 
-Opt-out: a repo whose root is listed in ~/.claude/push-main-allowlist (one
-absolute path per line, `#` comments) may push to main/master. The list lives
-outside every repo so a repo cannot exempt itself, and the exemption is
-narrow on purpose: the whole command must be one plain `git push` (no other
-segment, wrapper, env prefix or git-level option), its only flags are
--u/--set-upstream/-q/--quiet/-v/--verbose, its remote is a configured remote
-name, no GIT_DIR-style variable is set, and the session cwd from the envelope
-and the hook's own cwd resolve to the same listed repo root.
-
-Exit 2 blocks; exit 0 allows. Malformed input fails open; a matcher crash fails
-closed and is logged loudly, mirroring safety-block.py.
+Opt-out: ~/.claude/push-main-allowlist pairs an absolute repo root with the
+one push URL that repo may push main to (`<root> <push-url>` per line, `#`
+comments). The hook cannot see shell state, so the exemption covers only a
+narrow shape: the whole command is one `git push <remote> <refspec>...` with
+plain-character arguments (no shell expansion) and only -u/-q/-v style flags,
+every resolved push URL of <remote> equals the listed URL, no git redirect or
+config variable is set, and the envelope cwd and the hook's own cwd resolve to
+the listed root. A repo's own contents cannot add it to the list.
 """
 
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -165,22 +163,38 @@ def _refspecs(args: list[str]) -> list[str]:
 
 
 _SAFE_PUSH_FLAGS = {"-u", "--set-upstream", "-q", "--quiet", "-v", "--verbose"}
-_GIT_REDIRECT_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR")
+# Any shell-active character ($ ` ( < { * ...) or a leading + (force refspec)
+# fails this, so the exempt command cannot smuggle a second command or a flag.
+_PLAIN_ARG = re.compile(r"[A-Za-z0-9._/:@^-]+")
+_GIT_ENV_OVERRIDES = (
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_COMMON_DIR",
+    "GIT_CONFIG",
+    "GIT_CONFIG_GLOBAL",
+    "GIT_CONFIG_SYSTEM",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
+)
 
 
-def _allowlisted_roots() -> set[Path]:
-    """Repo roots from ~/.claude/push-main-allowlist; empty if the file is absent."""
+def _allowlist() -> dict[Path, str]:
+    """`root -> push URL` from ~/.claude/push-main-allowlist; empty if absent.
+
+    Lines that are not an absolute path followed by a URL are ignored, so a
+    relative entry such as `.` can never match every repo.
+    """
     path = Path.home() / ".claude" / _ALLOWLIST_NAME
     try:
         text = path.read_text()
     except FileNotFoundError:
-        return set()
-    roots: set[Path] = set()
+        return {}
+    entries: dict[Path, str] = {}
     for raw in text.splitlines():
-        line = raw.split("#", 1)[0].strip()
-        if line:
-            roots.add(Path(line).expanduser().resolve())
-    return roots
+        fields = raw.split("#", 1)[0].split()
+        if len(fields) == 2 and Path(fields[0]).expanduser().is_absolute():
+            entries[Path(fields[0]).expanduser().resolve()] = fields[1]
+    return entries
 
 
 def _git(args: list[str], cwd: str | None = None) -> str | None:
@@ -205,43 +219,41 @@ def _repo_root(cwd: str | None = None) -> Path | None:
     return Path(out.strip()).resolve() if out and out.strip() else None
 
 
-def _is_plain_push(seg: list[str]) -> bool:
-    """True if `seg` is literally `git push [safe flags] [remote [refspecs]]`.
+def _plain_push_remote(seg: list[str]) -> str | None:
+    """The remote of a literal `git push [safe flags] <remote> <refspec>...`.
 
-    Rejects env prefixes, launchers and git-level options (all sit before
-    `push`), unknown flags such as --repo/--all/--mirror, and a remote that is
-    not a configured remote name (a URL or path would push somewhere else).
+    None for anything else: env prefixes, launchers or git-level options (all
+    sit before `push`), unknown flags, a bare push (its remote comes from
+    config), or any argument with shell-active characters.
     """
     if seg[:2] != ["git", "push"]:
-        return False
+        return None
     args = seg[2:]
-    flags = [t for t in args if t.startswith("-")]
-    if any(f not in _SAFE_PUSH_FLAGS for f in flags):
-        return False
+    if not all(_PLAIN_ARG.fullmatch(t) for t in args):
+        return None
+    if any(t.startswith("-") and t not in _SAFE_PUSH_FLAGS for t in args):
+        return None
     positionals = [t for t in args if not t.startswith("-")]
-    if not positionals:
-        return True
-    remotes = _git(["remote"])
-    return remotes is not None and positionals[0] in remotes.split()
+    return positionals[0] if len(positionals) >= 2 else None
 
 
 def _is_allowlisted(segs: list[list[str]], session_cwd: str | None) -> bool:
-    """True if this command is a plain push from a listed repo.
-
-    The hook cannot see shell state, so it trusts only the narrowest shape: a
-    single plain push segment, no GIT_DIR-style variable in the environment,
-    and the envelope's session cwd agreeing with the hook's own cwd.
-    """
-    if len(segs) != 1 or not _is_plain_push(segs[0]):
+    """True if this command is a plain push from a listed repo to its listed URL."""
+    if len(segs) != 1:
         return False
-    if any(os.environ.get(var) for var in _GIT_REDIRECT_ENV):
+    remote = _plain_push_remote(segs[0])
+    if remote is None or not session_cwd:
         return False
-    if not session_cwd:
+    if any(var in os.environ for var in _GIT_ENV_OVERRIDES):
         return False
     root = _repo_root()
     if root is None or _repo_root(session_cwd) != root:
         return False
-    return root in _allowlisted_roots()
+    url = _allowlist().get(root)
+    if url is None:
+        return False
+    push_urls = _git(["remote", "get-url", "--push", "--all", remote])
+    return push_urls is not None and set(push_urls.split()) == {url}
 
 
 def _is_push_to_protected(seg: list[str]) -> bool:
