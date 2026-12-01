@@ -48,6 +48,9 @@ for keep in [
     "git status; eval \"$(cat <<'EOF'\nls x\nEOF\n)\"",
     "git commit -m \"$(cat <<'EOF'\na\nEOF\nls x\nEOF\n)\"",
     "git commit -m \"$(cat <<'EOF'\nls x\nEOF\n)\" && ls y",
+    "git x \"$(cat <<'EOF'\nls x\nEOF\n)\"",
+    "git -c \"alias.x=sh -c\" x \"$(cat <<'EOF'\nls x\nEOF\n)\"",
+    "git -c alias.x=sh commit \"$(cat <<'EOF'\nls x\nEOF\n)\"",
 ]:
     check(c.strip_literal_heredocs(keep) == keep, f"heredoc kept: {keep!r}")
 segs = list(c.iter_segments('echo "$(ls x)"'))

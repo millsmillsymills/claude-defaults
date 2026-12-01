@@ -114,6 +114,11 @@ expect_block "$RMRF" $'git status; cat <<\'EOF\' > /tmp/x; sh /tmp/x\nrm -rf ./b
 expect_block "$RMRF" $'git status; source <(cat <<\'EOF\'\nrm -rf ./build\nEOF\n)' "rm-rf in a heredoc sourced after git"
 expect_block "$RMRF" $'git commit -m "$(cat <<\'EOF\'\nmsg\nEOF\nrm -rf ./build\nEOF\n)"' "rm-rf after an early heredoc terminator"
 expect_block "$RMRF" $'git commit -m "$(cat <<-\'EOF\'\nrm -rf ./build\nEOF\n)"' "rm-rf in a <<- heredoc"
+expect_block "$RMRF" $'git -c "alias.x=sh -c" x "$(cat <<\'EOF\'\nrm -rf ./build\nEOF\n)"' "rm-rf in a heredoc passed through a git -c alias"
+expect_block "$RMRF" $'git x "$(cat <<\'EOF\'\nrm -rf ./build\nEOF\n)"' "rm-rf in a heredoc passed to a git alias"
+expect_block "$RMRF" $'gh x "$(cat <<\'EOF\'\nrm -rf ./build\nEOF\n)"' "rm-rf in a heredoc passed to a gh alias"
+expect_block "$RMRF" $'git -C . commit -m "$(cat <<\'EOF\'\nrm -rf ./build\nEOF\n)"' "rm-rf in a heredoc after a git global option"
+expect_allow "$RMRF" $'gh pr create --title t --body "$(cat <<\'EOF\'\nrm -rf ./build\nEOF\n)"' "rm-rf mentioned in a heredoc PR body"
 expect_allow "$RMRF" $'git commit -q -m "$(cat <<\'EOF\'\nWhy rm -rf ./build is blocked.\nEOF\n)"' "rm-rf mentioned in a heredoc commit with flags"
 expect_block "$RMRF" $'git commit -m "$(cat <<\'EOF\'\nmsg\nEOF\n)" && rm -rf ./build' "rm-rf after a heredoc commit"
 # shellcheck disable=SC2016 # the hook must see the unexpanded substitution

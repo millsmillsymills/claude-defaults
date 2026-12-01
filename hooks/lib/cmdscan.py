@@ -43,9 +43,20 @@ _MAX_DEPTH = 5
 _RE_BACKTICK = re.compile(r"`([^`]*)`")
 # Words with no shell-active characters: bare words, or double-quoted text
 # without `$`, backticks or backslashes. Anything else rules out the shape.
-_SIMPLE_WORDS = r'(?:[\w./:=@%+,-]+|"[\w ./:=@%+,#!?-]*"|[ \t]+)*'
+_SIMPLE_WORDS = r'(?:[\w./:=@%+,-]+|"[\w ./:=@%+,#?-]*"|[ \t]+)*'
+# Built-in subcommands that only store the text. Naming them right after
+# git/gh rules out global options (`-c alias.x=!sh`) and aliases, since git and
+# gh refuse aliases that shadow a built-in command.
+_TEXT_SUBCOMMANDS = (
+    r"(?:git[ \t]+(?:commit|tag|notes)"
+    r"|gh[ \t]+(?:pr[ \t]+(?:create|edit|comment|review)"
+    r"|issue[ \t]+(?:create|edit|comment)"
+    r"|release[ \t]+(?:create|edit)))"
+)
 _RE_LITERAL_HEREDOC_CMD = re.compile(
-    r"[ \t]*(?:git|gh)[ \t]"
+    r"[ \t]*"
+    + _TEXT_SUBCOMMANDS
+    + r"[ \t]"
     + _SIMPLE_WORDS
     + r'"\$\(cat <<([\'"])([A-Za-z_]\w*)\1\n(.*)\n\2\n\)"'
     + _SIMPLE_WORDS
@@ -336,7 +347,8 @@ def strip_literal_heredocs(cmd: str) -> str:
     `git ... "$(cat <<'EOF'\n...\nEOF\n)" ...`. With a quoted delimiter the
     body is text, so scanning its lines as commands blocks any message that
     merely mentions a dangerous command. Only that exact shape qualifies: the
-    whole command is one `git`/`gh` invocation whose other words carry no shell
+    whole command is one built-in text-storing subcommand (`git commit`,
+    `gh pr create`, ...) with no global options, its other words carry no shell
     syntax at all, the substitution is nothing but `cat` with the heredoc, and
     no body line could end the heredoc early. Anything else -- a separator, a
     pipe or redirect, `eval`/`bash -c`, a second heredoc -- is scanned in full.
