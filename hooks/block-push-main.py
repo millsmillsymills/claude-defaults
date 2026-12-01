@@ -13,8 +13,12 @@ Does NOT cover force-push or production branches -- that's safety-block.py's job
 
 Opt-out: a repo whose root is listed in ~/.claude/push-main-allowlist (one
 absolute path per line, `#` comments) may push to main/master. The list lives
-outside every repo so a repo cannot exempt itself, and the exemption applies
-only when git targets the cwd's repo (no -C/--git-dir/--work-tree redirect).
+outside every repo so a repo cannot exempt itself, and the exemption is
+narrow on purpose: the whole command must be one plain `git push` (no other
+segment, wrapper, env prefix or git-level option), its only flags are
+-u/--set-upstream/-q/--quiet/-v/--verbose, its remote is a configured remote
+name, no GIT_DIR-style variable is set, and the session cwd from the envelope
+and the hook's own cwd resolve to the same listed repo root.
 
 Exit 2 blocks; exit 0 allows. Malformed input fails open; a matcher crash fails
 closed and is logged loudly, mirroring safety-block.py.
@@ -37,7 +41,8 @@ from guard_io import (  # noqa: E402  # ty: ignore[unresolved-import]
     block,
     fail_closed,
     fail_closed_unverified,
-    read_command,
+    command_of,
+    read_envelope,
 )
 
 
@@ -159,6 +164,10 @@ def _refspecs(args: list[str]) -> list[str]:
     return refspecs
 
 
+_SAFE_PUSH_FLAGS = {"-u", "--set-upstream", "-q", "--quiet", "-v", "--verbose"}
+_GIT_REDIRECT_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR")
+
+
 def _allowlisted_roots() -> set[Path]:
     """Repo roots from ~/.claude/push-main-allowlist; empty if the file is absent."""
     path = Path.home() / ".claude" / _ALLOWLIST_NAME
@@ -174,44 +183,65 @@ def _allowlisted_roots() -> set[Path]:
     return roots
 
 
-def _cwd_repo_root() -> Path | None:
-    """Top level of the cwd's repo, or None if it cannot be resolved."""
+def _git(args: list[str], cwd: str | None = None) -> str | None:
+    """stdout of a git command, or None if git failed or could not run."""
     try:
         out = subprocess.run(
-            ["git", "rev-parse", "--show-toplevel"],
+            ["git", *args],
             capture_output=True,
             text=True,
             timeout=5,
             check=False,
+            cwd=cwd,
         )
     except (OSError, subprocess.SubprocessError):
         return None
-    if out.returncode != 0 or not out.stdout.strip():
-        return None
-    return Path(out.stdout.strip()).resolve()
+    return out.stdout if out.returncode == 0 else None
 
 
-def _redirects_repo(seg: list[str]) -> bool:
-    """True if git-level options point git at a repo other than the cwd's."""
-    i = command_index(seg, "git")
-    for token in seg[i + 1 :]:
-        if token == "push":
-            return False
-        if token in ("-C", "--git-dir", "--work-tree") or token.startswith(
-            ("--git-dir=", "--work-tree=")
-        ):
-            return True
-    return False
+def _repo_root(cwd: str | None = None) -> Path | None:
+    """Top level of the repo at `cwd` (default: this process's cwd)."""
+    out = _git(["rev-parse", "--show-toplevel"], cwd)
+    return Path(out.strip()).resolve() if out and out.strip() else None
 
 
-def _is_allowlisted(seg: list[str]) -> bool:
-    """True if this push targets a repo listed in the push-main allowlist."""
-    if _redirects_repo(seg):
+def _is_plain_push(seg: list[str]) -> bool:
+    """True if `seg` is literally `git push [safe flags] [remote [refspecs]]`.
+
+    Rejects env prefixes, launchers and git-level options (all sit before
+    `push`), unknown flags such as --repo/--all/--mirror, and a remote that is
+    not a configured remote name (a URL or path would push somewhere else).
+    """
+    if seg[:2] != ["git", "push"]:
         return False
-    roots = _allowlisted_roots()
-    if not roots:
+    args = seg[2:]
+    flags = [t for t in args if t.startswith("-")]
+    if any(f not in _SAFE_PUSH_FLAGS for f in flags):
         return False
-    return _cwd_repo_root() in roots
+    positionals = [t for t in args if not t.startswith("-")]
+    if not positionals:
+        return True
+    remotes = _git(["remote"])
+    return remotes is not None and positionals[0] in remotes.split()
+
+
+def _is_allowlisted(segs: list[list[str]], session_cwd: str | None) -> bool:
+    """True if this command is a plain push from a listed repo.
+
+    The hook cannot see shell state, so it trusts only the narrowest shape: a
+    single plain push segment, no GIT_DIR-style variable in the environment,
+    and the envelope's session cwd agreeing with the hook's own cwd.
+    """
+    if len(segs) != 1 or not _is_plain_push(segs[0]):
+        return False
+    if any(os.environ.get(var) for var in _GIT_REDIRECT_ENV):
+        return False
+    if not session_cwd:
+        return False
+    root = _repo_root()
+    if root is None or _repo_root(session_cwd) != root:
+        return False
+    return root in _allowlisted_roots()
 
 
 def _is_push_to_protected(seg: list[str]) -> bool:
@@ -228,20 +258,27 @@ def _is_push_to_protected(seg: list[str]) -> bool:
     else:
         # Bare push (no refspec): the current branch is the destination.
         protected = _current_branch() in _PROTECTED
-    return protected and not _is_allowlisted(seg)
+    return protected
 
 
-def scan(cmd: str) -> bool:
-    """True if any command segment pushes to a protected branch."""
-    return any(_is_push_to_protected(seg) for seg in iter_segments(cmd))
+def scan(cmd: str, session_cwd: str | None = None) -> bool:
+    """True if the command pushes to a protected branch of a non-listed repo."""
+    segs = list(iter_segments(cmd))
+    if not any(_is_push_to_protected(seg) for seg in segs):
+        return False
+    return not _is_allowlisted(segs, session_cwd)
 
 
 def main() -> int:
-    cmd = read_command()
+    envelope = read_envelope()
+    cmd = command_of(envelope)
     if not cmd:
         return 0
+    session_cwd = envelope.get("cwd") if envelope else None
+    if not isinstance(session_cwd, str):
+        session_cwd = None
     try:
-        hit = scan(cmd)
+        hit = scan(cmd, session_cwd)
     except _BranchResolutionError as exc:
         return fail_closed_unverified(
             "block-push-main.py",

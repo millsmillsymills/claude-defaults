@@ -302,11 +302,13 @@ for r in "$allowed_repo" "$other_repo"; do
     git -C "$r" -c user.email=test@example.com -c user.name=test \
       commit -q --allow-empty -m init
 done
+git -C "$allowed_repo" remote add origin https://example.com/allowed.git
 mkdir -p "$allow_home/.claude"
 printf '# journal repos\n  %s  # trailing comment\n' "$allowed_repo" \
   >"$allow_home/.claude/push-main-allowlist"
-allow_rc() { # repo cmd
-  jq -nc --arg c "$2" '{tool_name:"Bash", tool_input:{command:$c}}' |
+allow_rc() { # repo cmd [session-cwd]
+  jq -nc --arg c "$2" --arg d "${3:-$1}" \
+    '{tool_name:"Bash", cwd:$d, tool_input:{command:$c}}' |
     (cd "$1" && HOME="$allow_home" "$PWD_HOOK/block-push-main.py") >/dev/null 2>&1
   echo $?
 }
@@ -322,9 +324,51 @@ allow_rc() { # repo cmd
   fail_msg "allowlist: --git-dir redirect out of a listed repo was allowed"
 [ "$(allow_rc "$allowed_repo" 'git push --all origin')" = "2" ] ||
   fail_msg "allowlist: push --all from a listed repo was allowed"
+[ "$(allow_rc "$allowed_repo" "cd $other_repo && git push origin main")" = "2" ] ||
+  fail_msg "allowlist: cd into an unlisted repo before pushing was allowed"
+[ "$(allow_rc "$allowed_repo" "(pushd $other_repo; git push origin main)")" = "2" ] ||
+  fail_msg "allowlist: pushd into an unlisted repo before pushing was allowed"
+[ "$(allow_rc "$allowed_repo" "GIT_DIR=$other_repo/.git git push origin main")" = "2" ] ||
+  fail_msg "allowlist: GIT_DIR env redirect out of a listed repo was allowed"
+[ "$(allow_rc "$allowed_repo" "env -C $other_repo git push origin main")" = "2" ] ||
+  fail_msg "allowlist: env -C redirect out of a listed repo was allowed"
+[ "$(allow_rc "$allowed_repo" "git --git-dir $other_repo/.git push origin main")" = "2" ] ||
+  fail_msg "allowlist: split --git-dir redirect out of a listed repo was allowed"
+[ "$(allow_rc "$allowed_repo" "git push -u origin main")" = "0" ] ||
+  fail_msg "allowlist: push -u to main from a listed repo was blocked"
+[ "$(allow_rc "$allowed_repo" "git push origin main" "$other_repo")" = "2" ] ||
+  fail_msg "allowlist: session cwd in an unlisted repo was allowed"
+[ "$(
+  jq -nc --arg c "git push origin main" '{tool_name:"Bash", tool_input:{command:$c}}' |
+    (cd "$allowed_repo" && HOME="$allow_home" "$PWD_HOOK/block-push-main.py") >/dev/null 2>&1
+  echo $?
+)" = "2" ] ||
+  fail_msg "allowlist: envelope without cwd was allowed"
+[ "$(allow_rc "$allowed_repo" "git push $other_repo main")" = "2" ] ||
+  fail_msg "allowlist: push to a path remote from a listed repo was allowed"
+[ "$(allow_rc "$allowed_repo" "git push https://example.com/x.git main")" = "2" ] ||
+  fail_msg "allowlist: push to a URL remote from a listed repo was allowed"
+[ "$(allow_rc "$allowed_repo" "git -c core.worktree=$other_repo push origin main")" = "2" ] ||
+  fail_msg "allowlist: git -c redirect from a listed repo was allowed"
+[ "$(allow_rc "$allowed_repo" "cd $other_repo && git push origin main")" = "2" ] ||
+  fail_msg "allowlist: cd into an unlisted repo before pushing was allowed"
+[ "$(allow_rc "$allowed_repo" "(pushd $other_repo; git push origin main)")" = "2" ] ||
+  fail_msg "allowlist: pushd into an unlisted repo before pushing was allowed"
+[ "$(allow_rc "$allowed_repo" "bash -c 'cd $other_repo && git push origin main'")" = "2" ] ||
+  fail_msg "allowlist: cd inside bash -c before pushing was allowed"
+[ "$(allow_rc "$allowed_repo" "GIT_DIR=$other_repo/.git git push origin main")" = "2" ] ||
+  fail_msg "allowlist: GIT_DIR env redirect out of a listed repo was allowed"
+[ "$(allow_rc "$allowed_repo" "env GIT_DIR=$other_repo/.git git push origin main")" = "2" ] ||
+  fail_msg "allowlist: env GIT_DIR redirect out of a listed repo was allowed"
+[ "$(allow_rc "$allowed_repo" "env -C $other_repo git push origin main")" = "2" ] ||
+  fail_msg "allowlist: env -C redirect out of a listed repo was allowed"
+[ "$(allow_rc "$allowed_repo" "git --git-dir $other_repo/.git push origin main")" = "2" ] ||
+  fail_msg "allowlist: split --git-dir redirect out of a listed repo was allowed"
+[ "$(allow_rc "$allowed_repo" "git push --repo=origin main")" = "2" ] ||
+  fail_msg "allowlist: push --repo from a listed repo was allowed"
 trash_home=$(mktemp -d)
 [ "$(
-  jq -nc '{tool_name:"Bash", tool_input:{command:"git push origin main"}}' |
+  jq -nc --arg d "$allowed_repo" '{tool_name:"Bash", cwd:$d, tool_input:{command:"git push origin main"}}' |
     (cd "$allowed_repo" && HOME="$trash_home" "$PWD_HOOK/block-push-main.py") >/dev/null 2>&1
   echo $?
 )" = "2" ] ||

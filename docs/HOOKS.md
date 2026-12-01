@@ -47,7 +47,7 @@ echo '{"tool_input":{"command":"rm -rf /tmp"}}' | hooks/block-rm-rf.py
 
 Blocks `git push <remote> main`/`master` -- any explicit refspec whose destination is a protected branch, and a *bare* `git push` when the current branch is main/master. Shares the `cmdscan` tokenizer (wrapped/unspaced forms covered). Does NOT cover force-push or production branches -- that's `safety-block.py`'s job.
 
-Per-repo opt-out: list a repo's absolute root path in `~/.claude/push-main-allowlist` (one per line, `#` comments) to let that repo push to main/master. The file lives outside every repo, so no repo can exempt itself. The exemption applies only to the cwd's repo: a `-C`, `--git-dir` or `--work-tree` redirect, or `--all`/`--mirror`, is still blocked.
+Per-repo opt-out: list a repo's absolute root path in `~/.claude/push-main-allowlist` (one per line, `#` comments) to let that repo push to main/master. The file lives outside every repo, so no repo can exempt itself. The hook cannot see shell state, so the exemption is deliberately narrow: the whole command must be one plain `git push` (no other segment, wrapper, env prefix or git-level option), with only `-u`/`--set-upstream`/`-q`/`--quiet`/`-v`/`--verbose` flags, a configured remote name (not a URL or path), no `GIT_DIR`/`GIT_WORK_TREE`/`GIT_COMMON_DIR` in the environment, and the envelope's `cwd` and the hook's own cwd resolving to the same listed repo root. Anything else is blocked as before.
 
 ### `safety-block.py` (PreToolUse Bash, exit 2)
 

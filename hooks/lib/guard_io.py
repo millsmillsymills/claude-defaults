@@ -18,8 +18,22 @@ import sys
 from private_paths import guard_diagnostic
 
 
+def read_envelope() -> dict | None:
+    """Return the tool-call envelope on stdin, or None if it is not a JSON object."""
+    try:
+        data = json.load(sys.stdin)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
 def read_command() -> str | None:
-    """Return the Bash command from the tool-call envelope on stdin.
+    """Return the Bash command from the tool-call envelope on stdin."""
+    return command_of(read_envelope())
+
+
+def command_of(data: dict | None) -> str | None:
+    """Return the Bash command from a tool-call envelope.
 
     Returns None when there is nothing to scan -- malformed JSON, a non-dict
     payload, a non-dict `tool_input`, or a missing/non-string/empty command --
@@ -27,11 +41,7 @@ def read_command() -> str | None:
     session: a non-dict `tool_input` (`{"tool_input": "x"}`) used to raise
     AttributeError and exit 1, which the harness treats as a hook error.
     """
-    try:
-        data = json.load(sys.stdin)
-    except (json.JSONDecodeError, UnicodeDecodeError):
-        return None
-    if not isinstance(data, dict):
+    if data is None:
         return None
     tool_input = data.get("tool_input")
     if not isinstance(tool_input, dict):
