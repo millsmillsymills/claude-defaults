@@ -32,10 +32,10 @@ Review a GitHub pull request with parallel agents, fix findings, and push.
    - **Voice review** (public repositories, and final bug bounty report drafts in
      research repositories): a repository is public when
      `gh repo view --json visibility` reports `PUBLIC`; `PRIVATE` and `INTERNAL` both
-     count as private. In a public repository, always run `/writing-voice-review` over
-     the PR body and the branch commit messages, and if the diff adds or edits prose --
-     user-facing copy, docs, markdown, data-file strings, README/CHANGELOG -- also over
-     the added prose. Published copy that follows an established product voice (e.g. a
+     count as private, and a failed lookup counts as public. In a public repository,
+     always run `/writing-voice-review` over the PR body and the branch commit
+     messages, and if the diff adds or edits prose -- user-facing copy, docs, markdown,
+     data-file strings, README/CHANGELOG -- also over the added prose. Published copy that follows an established product voice (e.g. a
      site's deliberate em-dash style) is judged against that voice -- report the
      conflict rather than mechanically rewriting. For a final bug bounty report draft in a
      research repository, run it over the draft only. Skip this agent for any other
