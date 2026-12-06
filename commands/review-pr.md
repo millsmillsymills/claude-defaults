@@ -30,12 +30,14 @@ Review a GitHub pull request with parallel agents, fix findings, and push.
    - **Architecture review**: Evaluate system design, module boundaries, dependency direction
    - **Security review**: Check for injection, auth bypass, secret leaks, OWASP top 10
    - **Voice review** (public repositories, and final bug bounty report drafts in
-     research repositories): if the diff adds or edits prose -- user-facing copy, docs,
-     markdown, data-file strings, README/CHANGELOG -- run `/writing-voice-review` over
-     the added prose, the PR body, and the branch commit messages. Published copy that
-     follows an established product voice (e.g. a site's deliberate em-dash style) is
-     judged against that voice -- report the conflict rather than mechanically
-     rewriting. Skip this agent for any other change in a private repository.
+     research repositories): in a public repository, if the diff adds or edits prose --
+     user-facing copy, docs, markdown, data-file strings, README/CHANGELOG -- run
+     `/writing-voice-review` over the added prose, the PR body, and the branch commit
+     messages. Published copy that follows an established product voice (e.g. a site's
+     deliberate em-dash style) is judged against that voice -- report the conflict
+     rather than mechanically rewriting. For a final bug bounty report draft in a
+     research repository, run it over the draft only. Skip this agent for any other
+     change in a private repository.
 
 4. **Collect and deduplicate findings**
 
