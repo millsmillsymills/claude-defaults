@@ -35,11 +35,12 @@ Review a GitHub pull request with parallel agents, fix findings, and push.
      count as private, and a failed lookup counts as public. In a public repository,
      always run `/writing-voice-review` over the PR body and the branch commit
      messages, and if the diff adds or edits prose -- user-facing copy, docs, markdown,
-     data-file strings, README/CHANGELOG -- also over the added prose. Published copy that follows an established product voice (e.g. a
-     site's deliberate em-dash style) is judged against that voice -- report the
-     conflict rather than mechanically rewriting. For a final bug bounty report draft in a
-     research repository, run it over the draft only. Skip this agent for any other
-     change in a private repository.
+     data-file strings, README/CHANGELOG -- also over the added prose. Published
+     copy that follows an established product voice (e.g. a site's deliberate em-dash
+     style) is judged against that voice -- report the conflict rather than
+     mechanically rewriting. For a final bug bounty report draft in a research
+     repository, run it over the draft only. Skip this agent for any other change in a
+     private repository.
 
 4. **Collect and deduplicate findings**
 
