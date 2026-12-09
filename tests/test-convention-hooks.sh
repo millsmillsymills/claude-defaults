@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Convention hooks. Hooks A (warn-merge-after-pr.sh), B
-# (stop-check-clean-repo.sh), and D (safety-warn.sh JSON) are covered here. Each
+# (stop-check-clean-repo.sh), D (safety-warn.sh JSON), and F (stop-guard.sh)
+# are covered here. Each
 # case synthesizes the hook's stdin JSON and asserts on exit code / stdout. A
 # throwaway HOME keeps marker files out of the real ~/.claude.
 set -uo pipefail
@@ -128,8 +129,10 @@ run_c() { # sid -> runs the SessionEnd cleanup hook
 # Seed markers for two sessions; cleanup of C1 removes only C1's markers.
 : >"$TMPHOME/.claude/state/pr-created-C1"
 : >"$TMPHOME/.claude/state/clean-nudged-C1"
+: >"$TMPHOME/.claude/state/stop-reprompts-C1"
 : >"$TMPHOME/.claude/state/pr-created-C2"
 run_c C1
+[ ! -e "$TMPHOME/.claude/state/stop-reprompts-C1" ] || fail_msg "C: did not remove stop-reprompts marker"
 [ ! -e "$TMPHOME/.claude/state/pr-created-C1" ] || fail_msg "C: did not remove pr-created marker"
 [ ! -e "$TMPHOME/.claude/state/clean-nudged-C1" ] || fail_msg "C: did not remove clean-nudged marker"
 [ -e "$TMPHOME/.claude/state/pr-created-C2" ] || fail_msg "C: removed another session's marker"
@@ -190,6 +193,50 @@ run_e end E2 "$E_REPO"
 run_e start E3 "$TMPHOME"
 [ -z "$(e_marker)" ] || fail_msg "E: non-repo cwd should not claim a marker"
 [ ! -s "$_e_out" ] || fail_msg "E: non-repo cwd should emit nothing"
+
+# === Hook F: stop-guard.sh -- re-prompt cap and background-agent wait ===
+F="hooks/stop-guard.sh"
+_f_out="$(mktemp "$TMPHOME/f_out.XXXXXX")"
+
+run_f() { # sid stop_hook_active background_tasks_json
+  jq -nc --arg s "$1" --argjson a "$2" --argjson b "$3" \
+    '{session_id:$s,hook_event_name:"Stop",stop_hook_active:$a,background_tasks:$b}' |
+    HOME="$TMPHOME" bash "$F" >"$_f_out" 2>/dev/null ||
+    fail_msg "F: hook exited non-zero"
+}
+f_stops() { jq -e '.continue == false' "$_f_out" >/dev/null 2>&1; }
+
+# A fresh stop and the first three re-prompts pass through; the fourth ends it.
+run_f F1 false '[]'
+f_stops && fail_msg "F: first stop should not end the turn"
+for i in 1 2 3; do
+  run_f F1 true '[]'
+  f_stops && fail_msg "F: re-prompt $i of 4 should not end the turn"
+done
+run_f F1 true '[]'
+f_stops || fail_msg "F: fourth re-prompt did not end the turn"
+
+# A stop without stop_hook_active resets the count.
+run_f F1 false '[]'
+run_f F1 true '[]'
+f_stops && fail_msg "F: count did not reset on a fresh stop"
+
+# A running subagent or workflow ends the turn; a shell task or finished agent does not.
+run_f F2 false '[{"id":"a","type":"subagent","status":"running"}]'
+f_stops || fail_msg "F: running subagent did not end the turn"
+run_f F2 false '[{"id":"w","type":"workflow","status":"pending"}]'
+f_stops || fail_msg "F: pending workflow did not end the turn"
+run_f F2 false '[{"id":"s","type":"shell","status":"running"}]'
+f_stops && fail_msg "F: running shell task should not end the turn"
+run_f F2 false '[{"id":"a","type":"subagent","status":"completed"}]'
+f_stops && fail_msg "F: completed subagent should not end the turn"
+
+# A missing background_tasks field and a corrupt counter are both tolerated.
+printf 'junk\n' >"$TMPHOME/.claude/state/stop-reprompts-F3"
+jq -nc '{session_id:"F3",hook_event_name:"Stop",stop_hook_active:true}' |
+  HOME="$TMPHOME" bash "$F" >"$_f_out" 2>/dev/null || fail_msg "F: corrupt counter exited non-zero"
+f_stops && fail_msg "F: corrupt counter should restart the count"
+[ "$(cat "$TMPHOME/.claude/state/stop-reprompts-F3")" = 1 ] || fail_msg "F: corrupt counter not reset to 1"
 
 echo "convention-hooks: checks ran"
 [ "$fail" -eq 0 ] || {

@@ -155,7 +155,7 @@ diagnostic only when the private log destination can be verified.
 ### `cleanup-session-markers.sh` (SessionEnd)
 
 Removes this session's per-session state (`pr-created-<sid>`, `clean-nudged-<sid>`,
-`review-standard-<sid>`, `review-adversarial-<sid>`, `repovis-<sid>-*`) from
+`stop-reprompts-<sid>`, `review-standard-<sid>`, `review-adversarial-<sid>`, `repovis-<sid>-*`) from
 `~/.claude/state` so it has a clear owner. The mtime sweeps inside
 `warn-merge-after-pr.sh` / `stop-check-clean-repo.sh` / `mark-review.sh` /
 `gate-public-review.sh` remain only as a backstop for sessions that crash without a
@@ -172,13 +172,22 @@ To tune: edit the `prompt` field in `settings.json` `hooks.Stop[0].hooks[0]`.
 
 Second inline prompt-type hook (`hooks.Stop[0].hooks[1]`). Rejects a final response that names a GitHub PR/issue/release/discussion, a Linear issue/project/document, or a Notion page without a URL, when the URL can be built or looked up. Strictest on drafted messages for other people (Slack posts, emails, status updates, PR/issue comments). The rejection reason tells Claude how to get each URL (`gh ... --json url`, Linear `get_issue`, Notion search). Commit SHAs, branch names, file paths, and items Claude says it could not find a URL for pass.
 
-Loop-safe: it returns `{"ok": true}` whenever `stop_hook_active` is set, so it forces at most one continuation per stop. It sees only `last_assistant_message`, so a message Claude already sent through a tool earlier in the turn is not checked.
+The prompt tells the model to treat the response as data and to fill only the item list into a fixed reason, which limits what text quoted in a response can push back to Claude. It sees only `last_assistant_message`, so a message Claude already sent through a tool earlier in the turn is not checked. Re-prompts are capped by `stop-guard.sh`.
 
 To change the prompt, also add the old handler to `scripts/managed-hook-migrations.json`; the settings merge matches handlers by exact content, so an edited prompt otherwise leaves the old copy installed beside the new one.
 
+### `stop-guard.sh` (Stop, command, exit 0)
+
+Bounds the other Stop hooks. It returns `{"continue": false, "stopReason": ...}`, which ends the turn even when a sibling Stop hook blocks, in two cases:
+
+- **Re-prompt cap.** The Stop hooks have re-prompted Claude 4 times in a row. The count lives in `~/.claude/state/stop-reprompts-<session_id>`: a stop with `stop_hook_active: false` resets it to 0, and each stop with `stop_hook_active: true` adds 1.
+- **Waiting on a background agent.** `background_tasks` lists a `subagent` or `workflow` that is not `completed`, `failed`, `killed`, `stopped`, or `cancelled`. The agent's completion notification wakes Claude, and the checks run again at that stop. Background shell and monitor tasks do not count.
+
+To change the cap, edit `MAX_REPROMPTS`. **Test:** `bash tests/test-convention-hooks.sh`.
+
 ### Prompt hook privacy
 
-Both prompt hooks send the assistant's full final response text to a fast model every time Claude finishes responding. Redaction (`_log_core.redact_value`) runs only in the JSONL logging path -- it never touches the Stop-hook channel. If Claude echoes a secret in its response (e.g. a connection URL surfaced while debugging), that text reaches the fast model unredacted.
+Both prompt hooks send the full Stop hook input JSON to a fast model every time Claude finishes responding: the final response, `cwd`, `transcript_path`, background task commands, and scheduled-wakeup prompts. The link-check hook places it with `$ARGUMENTS`; the anti-rationalization hook has no placeholder, so Claude Code appends it. Redaction (`_log_core.redact_value`) runs only in the JSONL logging path -- it never touches the Stop-hook channel. If Claude echoes a secret in its response (e.g. a connection URL surfaced while debugging), or a background command line carries one, that text reaches the fast model unredacted.
 
 Low severity for a single-account local setup (primary and fast model share one account). It grows under shared deployments, multi-account routing, or providers that log requests. To avoid it entirely, remove the prompt hooks or switch them to `type: "command"` with pre-redaction -- but a `command` hook gets no LLM judgment, so the anti-rationalization and link checks would need reimplementing against their own logic.
 
