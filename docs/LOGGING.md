@@ -27,7 +27,7 @@ different window, set `CLAUDE_DEFAULTS_METADATA_RETAIN_DAYS` to an integer from
 1 to 365. This is not a deletion deadline when the logger is off or idle.
 Legacy payload logs live in a separate directory and are not processed by the
 metadata hook. Some security guard failures still emit separate diagnostics;
-the prompt-based Stop hook is also independent of this switch.
+the prompt-based Stop hooks are also independent of this switch.
 
 ## Conversation history
 
