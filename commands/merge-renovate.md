@@ -61,10 +61,23 @@ a container or sandbox, with install scripts blocked, never the primary checkout
      the last matching rule wins. Resolve it per package.
    - **What `packageRules` do** for grouping and scheduling.
    - **Whether `helpers:pinGitHubActionDigests` is extended**, and separately
-     whether any workflow pins an action to a bare SHA with no version comment:
-     `rg -n 'uses:\s+\S+@[0-9a-f]{40}\s*$' .github/workflows/`. Renovate skips
-     those, so such a repo receives no action updates at all and nothing reports
-     the gap.
+     whether any workflow in the target repo pins an action to a bare SHA with no
+     version comment. Renovate skips those, so such a repo receives no action
+     updates at all and nothing reports the gap. Read the workflows from the
+     repo's default branch, not the current directory:
+     ```bash
+     paths=$(gh api "repos/${repo}/contents/.github/workflows" \
+       --jq '.[] | select(.type == "file") | .path') || echo "no workflows read"
+     for wf in $paths; do
+       if ! text=$(gh api -H 'Accept: application/vnd.github.raw' \
+                     "repos/${repo}/contents/${wf}"); then
+         echo "could not read ${wf}"
+         continue
+       fi
+       printf '%s\n' "$text" | rg -n 'uses:\s+\S+@[0-9a-f]{40}\s*$' \
+         | sed "s|^|${wf}:|"
+     done
+     ```
    - **Whether `lockFileMaintenance` is enabled** in a repo with a lockfile.
 
    Report what is missing rather than assuming a default. An unconfigured repo,
@@ -83,6 +96,9 @@ a container or sandbox, with install scripts blocked, never the primary checkout
    An empty result is ambiguous, not "nothing to do": a self-hosted Renovate
    running under a PAT authors PRs as a user, so this filter returns zero while
    updates sit open. Check how Renovate runs against this repo before concluding.
+
+   Record each PR's `headRefOid`. It is the commit every later step evaluates
+   and the only commit step 6 may merge.
 
    For each PR, confirm the head ref carries the configured `branchPrefix`
    (`renovate/` by default) and that every commit on it is authored by the App.
@@ -128,7 +144,10 @@ a container or sandbox, with install scripts blocked, never the primary checkout
    launch a parallel agent:
    ```bash
    gh pr checkout <number> --repo "$1"
+   git rev-parse HEAD
    ```
+   If `HEAD` differs from the `headRefOid` recorded in step 2, the branch moved
+   after listing. Stop and start that PR again from step 2.
    - Run the project's build and the full test suite, with install scripts
      blocked, in a sandbox or container rather than the primary checkout
    - Check for breaking API changes in the changelog, read from the upstream
@@ -140,13 +159,18 @@ a container or sandbox, with install scripts blocked, never the primary checkout
 
    ```bash
    gh pr checks <number> --repo "$1" --watch
-   gh pr merge <number> --repo "$1" --squash
+   gh pr merge <number> --repo "$1" --squash --match-head-commit <headRefOid>
    ```
+   `--match-head-commit` takes the SHA recorded in step 2. GitHub refuses the
+   merge if the branch head has moved since, so a commit pushed after evaluation
+   cannot land. Waiting on checks does not give that guarantee: a push between
+   evaluation and checks-green starts a new run, and the merge would take the new
+   commit once it passes. If the merge is refused, re-evaluate the PR from step 2.
+
    Wait for each merge rather than using `--auto`. A queued auto-merge lands
    whenever checks pass, which is after this command has moved on: it cannot
-   honour the ordering in step 4, the post-merge test run below would race a main
-   that has not received the merge, and any commit pushed to the branch between
-   evaluation and checks-green would land unevaluated.
+   honour the ordering in step 4, and the post-merge test run below would race a
+   main that has not received the merge.
 
    After each merge, re-run tests on main to catch integration conflicts.
 
