@@ -467,7 +467,7 @@ _CHECKS: list[tuple] = [
     (
         _is_rm_rf_protected,
         "rm -rf against /, a home root (/Users, /home, /root), ~, or $HOME. "
-        "Delete a specific path instead.",
+        "Use trash where it exists, or delete a specific path.",
     ),
     (
         _is_sudo_rm_rf,

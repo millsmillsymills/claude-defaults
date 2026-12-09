@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""PreToolUse(Bash) hook: block any `rm -rf`, point at a deliberate delete instead.
+"""PreToolUse(Bash) hook: block any `rm -rf`, point at `trash` or a deliberate delete.
 
 Broader than safety-block.py (which only blocks `rm -rf` against protected
 paths): this enforces the project policy that *no* recursive-force delete should
@@ -51,7 +51,8 @@ def main() -> int:
         return fail_closed("block-rm-rf.py", exc)
     if hit:
         return block(
-            "rm -rf is refused. Use `rm -r` or `find <path> -delete` on a specific path"
+            "rm -rf is refused. Use `trash <path>` where it exists, otherwise `rm -r` "
+            "or `find <path> -delete` on a specific path"
         )
     return 0
 
