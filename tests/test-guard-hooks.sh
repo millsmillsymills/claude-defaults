@@ -369,6 +369,40 @@ expect_not_allowlisted "env -C $other_repo git push origin main" "env -C launche
 expect_not_allowlisted "cd $other_repo && git push origin main" "cd before the push"
 expect_not_allowlisted "(pushd $other_repo; git push origin main)" "pushd before the push"
 expect_not_allowlisted "bash -c 'cd $other_repo && git push origin main'" "cd inside bash -c"
+# Deleting main is never exempt, in any spelling.
+expect_not_allowlisted "git push origin :main" "delete refspec :main"
+expect_not_allowlisted "git push origin :refs/heads/main" "delete refspec :refs/heads/main"
+expect_not_allowlisted "git push --delete origin main" "--delete flag"
+expect_not_allowlisted "git push -d origin main" "-d flag"
+expect_not_allowlisted "git push origin --delete main" "--delete flag after the remote"
+# Config or environment that takes over the transport disables the exemption.
+for key in core.sshCommand remote.origin.vcs remote.origin.receivepack \
+  url.https://example.com/.pushInsteadOf http.proxy http.https://example.com/.proxy \
+  core.hooksPath; do
+  git -C "$allowed_repo" config "$key" x
+  expect_not_allowlisted "git push origin main" "push with $key set in repo config"
+  git -C "$allowed_repo" config --unset "$key"
+done
+for var in GIT_SSH GIT_SSH_COMMAND GIT_PROXY_COMMAND; do
+  export "$var=x"
+  [ "$(allow_rc "$allowed_repo" "git push origin main")" = "2" ] ||
+    fail_msg "allowlist: $var in the environment was allowed"
+  unset "$var"
+done
+expect_allowlisted "git push origin main" "plain push after config cleanup"
+# The agent cannot write the allowlist through Bash; reading it stays allowed.
+expect_allowlist_write_blocked() { # cmd
+  [ "$(allow_rc "$allowed_repo" "$1")" = "2" ] ||
+    fail_msg "allowlist: write via '$1' was allowed"
+}
+expect_allowlist_write_blocked "echo x >> ~/.claude/push-main-allowlist"
+expect_allowlist_write_blocked "echo x | tee -a ~/.claude/push-main-allowlist"
+expect_allowlist_write_blocked "cp /tmp/x ~/.claude/push-main-allowlist"
+expect_allowlist_write_blocked "sed -i '' s/a/b/ ~/.claude/push-main-allowlist"
+expect_allowlist_write_blocked "bash -c 'echo x >~/.claude/push-main-allowlist'"
+expect_allowlist_write_blocked "cat /tmp/x > ~/.claude/push-main-allow\"\"list"
+expect_allowlisted "cat ~/.claude/push-main-allowlist" "reading the allowlist with cat"
+expect_allowlisted "grep repo ~/.claude/push-main-allowlist" "reading the allowlist with grep"
 # The allowlist file itself: absent, or a relative entry, exempts nothing.
 empty_home=$(mktemp -d)
 [ "$(

@@ -16,9 +16,11 @@ one push URL that repo may push main to (`<root> <push-url>` per line, `#`
 comments). The hook cannot see shell state, so the exemption covers only a
 narrow shape: the whole command is one `git push <remote> <refspec>...` with
 plain-character arguments (no shell expansion) and only -u/-q/-v style flags,
-every resolved push URL of <remote> equals the listed URL, no git redirect or
-config variable is set, and the envelope cwd and the hook's own cwd resolve to
-the listed root. A repo's own contents cannot add it to the list.
+every resolved push URL of <remote> equals the listed URL, no refspec deletes a
+branch, no git redirect, config or transport variable is set, no git config
+overrides the transport, and the envelope cwd and the hook's own cwd resolve to
+the listed root. A repo's own contents cannot add it to the list, and a Bash
+command that names the list is blocked unless it only reads it.
 """
 
 from __future__ import annotations
@@ -175,7 +177,17 @@ _GIT_ENV_OVERRIDES = (
     "GIT_CONFIG_SYSTEM",
     "GIT_CONFIG_PARAMETERS",
     "GIT_CONFIG_COUNT",
+    "GIT_SSH",
+    "GIT_SSH_COMMAND",
+    "GIT_PROXY_COMMAND",
 )
+# Config that swaps the transport, rewrites the URL, or runs hooks from
+# elsewhere, so the push could go somewhere other than the checked URL.
+_TRANSPORT_CONFIG = (
+    r"^(core\.sshcommand|remote\..*\.(vcs|receivepack)|url\..*|http\..*proxy"
+    r"|core\.hookspath)$"
+)
+_READ_ONLY_COMMANDS = {"cat", "head", "tail", "less", "grep", "rg", "wc"}
 
 
 def _allowlist() -> dict[Path, str]:
@@ -234,7 +246,31 @@ def _plain_push_remote(seg: list[str]) -> str | None:
     if any(t.startswith("-") and t not in _SAFE_PUSH_FLAGS for t in args):
         return None
     positionals = [t for t in args if not t.startswith("-")]
-    return positionals[0] if len(positionals) >= 2 else None
+    if len(positionals) < 2:
+        return None
+    # `:main` (empty source) deletes the remote branch.
+    if any(ref.startswith(":") for ref in positionals[1:]):
+        return None
+    return positionals[0]
+
+
+def _transport_config_set() -> bool:
+    """True if any git config overrides the transport, or git config errors.
+
+    `git config --get-regexp` exits 1 for no match; anything else but 0 is an
+    error, which counts as set so the exemption fails closed.
+    """
+    try:
+        out = subprocess.run(
+            ["git", "config", "--get-regexp", _TRANSPORT_CONFIG],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return True
+    return out.returncode != 1
 
 
 def _is_allowlisted(segs: list[list[str]], session_cwd: str | None) -> bool:
@@ -250,7 +286,7 @@ def _is_allowlisted(segs: list[list[str]], session_cwd: str | None) -> bool:
     if root is None or _repo_root(session_cwd) != root:
         return False
     url = _allowlist().get(root)
-    if url is None:
+    if url is None or _transport_config_set():
         return False
     push_urls = _git(["remote", "get-url", "--push", "--all", remote])
     return push_urls is not None and set(push_urls.split()) == {url}
@@ -273,6 +309,21 @@ def _is_push_to_protected(seg: list[str]) -> bool:
     return protected
 
 
+def writes_allowlist(cmd: str) -> bool:
+    """True if the command names the allowlist other than to read it.
+
+    Reading means every segment runs a read-only viewer with no `>` redirect;
+    anything else that mentions the file (cp, tee, sed -i, a wrapper) counts.
+    """
+    segs = list(iter_segments(cmd))
+    tokens = [t for seg in segs for t in seg]
+    if _ALLOWLIST_NAME not in cmd and not any(_ALLOWLIST_NAME in t for t in tokens):
+        return False
+    if any(">" in t for t in tokens):
+        return True
+    return not all(seg and seg[0] in _READ_ONLY_COMMANDS for seg in segs)
+
+
 def scan(cmd: str, session_cwd: str | None = None) -> bool:
     """True if the command pushes to a protected branch of a non-listed repo."""
     segs = list(iter_segments(cmd))
@@ -290,6 +341,11 @@ def main() -> int:
     if not isinstance(session_cwd, str):
         session_cwd = None
     try:
+        if writes_allowlist(cmd):
+            return block(
+                f"~/.claude/{_ALLOWLIST_NAME} is user-maintained; only a plain read "
+                "(cat/head/tail/less/grep/rg/wc) is allowed. Ask the user to edit it."
+            )
         hit = scan(cmd, session_cwd)
     except _BranchResolutionError as exc:
         return fail_closed_unverified(
