@@ -20,27 +20,22 @@ Each enables a specialized plugin set on top of the global 10.
 ```bash
 git clone https://github.com/millsmillsymills/claude-defaults.git
 cd claude-defaults
-./scripts/install.sh          # Install all components
+./scripts/install.sh          # Install defaults without MCP servers
 ./scripts/validate.sh         # Verify installation
 ```
 
 The install script is idempotent and uses a hybrid model: `settings.json` is jq-merged in place (preserves your existing `enabledPlugins`, `extraKnownMarketplaces`, and `skipAutoPermissionPrompt`); everything else (`CLAUDE.md`, `commands/`, `hooks/`, `hooks/lib/`, `agents/`, `skills/`, `statusline.sh`) is symlinked into `~/.claude/` so edits in either place take effect immediately. Skills are symlinked per-skill so existing non-symlink skills (like `agent-browser`) survive untouched. The first install backs up any conflicting files to `~/.claude/backups/pre-claude-defaults-<ts>/`.
 
-Use `--dry-run` to preview changes, `--force` to overwrite foreign symlinks, or pass specific components (`settings`, `mcp`, `claude-md`, `statusline`, `commands`, `hooks`, `agents`, `skills`, `logs-dir`). Run `./scripts/uninstall.sh` to reverse the install (removes our symlinks, restores latest backup).
+Use `--dry-run` to preview changes, `--force` to overwrite foreign symlinks, or pass specific components (`settings`, `mcp`, `claude-md`, `statusline`, `commands`, `hooks`, `agents`, `skills`, `logs-dir`). During upgrades, an exact match removes only the installer-managed handler inside a hook group; custom sibling handlers and their order are preserved. Run `./scripts/uninstall.sh` to reverse the install (removes our symlinks, restores latest backup).
 
 For manual setup or selective installation, see the sections below.
 
 ## Shell Setup
 
-Add to `~/.zshrc` (or `~/.bashrc`):
+Start with regular `claude` so permission prompts stay enabled. Use the sandbox
+and the supplied guards as additional controls, not replacements for review.
 
-```bash
-alias claude-yolo="claude --dangerously-skip-permissions"
-```
-
-`--dangerously-skip-permissions` bypasses all permission prompts. This is the recommended way to run Claude Code for maximum throughput -- pair it with sandboxing (below).
-
-If you're using local models, also add:
+If you're using a local model server, an optional shell wrapper looks like this:
 
 ```bash
 claude-local() {
@@ -62,9 +57,42 @@ Copy `settings.json` to `~/.claude/settings.json` (or merge entries into your ex
 - **enableAllProjectMcpServers: false** -- this is the default, set explicitly so it doesn't get flipped by accident. Project `.mcp.json` files live in git, so a compromised repo could ship malicious MCP servers.
 - **alwaysThinkingEnabled: true** -- persists extended thinking across sessions. Toggle per-session with Option+T. Adds latency and cost on simple tasks; worth it for complex reasoning.
 - **permissions** -- deny rules that block reading credentials/secrets and editing shell config (see [Sandboxing](#sandboxing))
-- **cleanupPeriodDays: 365** -- keeps conversation history for a year instead of the default 30 days, so `/insights` has more data
-- **hooks** -- three PreToolUse Bash blockers (`block-rm-rf.sh`, `block-push-main.sh`, and `safety-block.py`'s extended destructive patterns), a PreToolUse Edit/Write sensitive-path warning, PreToolUse/PostToolUse tool-call logging, a SessionStart self-heal (`doctor.sh --quick`), a SessionEnd log-rotate, and a Stop anti-rationalization prompt. Every command hook is dispatched through `run-hook.sh` (see [Hooks](#hooks))
+- **cleanupPeriodDays: 30** -- defaults new installs to 30 days of conversation history. An installer upgrade keeps any existing explicit value; [review the migration first](docs/LOGGING.md#conversation-history)
+- **hooks** -- three PreToolUse Bash blockers (`block-rm-rf.sh`, `block-push-main.sh`, and `safety-block.py`'s extended destructive patterns), a PreToolUse Edit/Write sensitive-path warning, an opt-in metadata-only PostToolUse marker, SessionStart self-heal, SessionEnd cleanup, and a Stop anti-rationalization prompt. Every command hook is dispatched through `run-hook.sh` (see [Hooks](#hooks))
 - **statusLine** -- points to the statusline script (see below)
+
+### Project-level guard example
+
+A portable project can commit this small `.claude/settings.json` and the
+referenced script, while leaving personal approvals in its ignored
+`.claude/settings.local.json`. This example blocks editing a synthetic marker;
+it is not a secret scanner or a replacement for a sandbox.
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [{
+      "matcher": "Edit|Write",
+      "hooks": [{
+        "type": "command",
+        "command": "bash \"$CLAUDE_PROJECT_DIR/scripts/check-synthetic-marker.sh\""
+      }]
+    }]
+  }
+}
+```
+
+Example `scripts/check-synthetic-marker.sh` (requires `jq`):
+
+```bash
+#!/usr/bin/env bash
+set -e
+path=$(jq -r '.tool_input.file_path // ""')
+if [ "${path##*/}" = synthetic-read-only-marker.txt ]; then
+  echo "The synthetic marker is read-only." >&2
+  exit 2
+fi
+```
 
 ## Statusline
 
@@ -105,7 +133,7 @@ Review and customize it for your own preferences. The template is opinionated --
 
 ### Sandboxing
 
-We run Claude Code in bypass-permissions mode (`--dangerously-skip-permissions`). This means you need to understand your sandboxing options -- the agent will execute commands without asking, so the sandbox is what keeps it from doing damage.
+Keep normal permission prompts on, and review what the sandbox and guards cover before running unfamiliar projects.
 
 #### Built-in sandbox (/sandbox)
 
@@ -167,7 +195,7 @@ Guide and examples: [Automate workflows with hooks](https://docs.anthropic.com/e
 
 #### Examples
 
-These are patterns to adapt, not drop-in configs. The hooks already wired in `settings.json` (blockers, the sensitive-path warning, logging, self-heal, log-rotate, and the Stop prompt) are the recommended defaults. The standalone snippets below are here for inspiration -- read the code, understand what it does, and tailor it to your workflow before using it.
+These are patterns to adapt, not drop-in configs. The hooks already wired in `settings.json` (blockers, the sensitive-path warning, self-heal, and the Stop prompt) are the recommended defaults. The standalone snippets below are here for inspiration -- read the code, understand what it does, and tailor it to your workflow before using it.
 
 **Blocking patterns** (PreToolUse, in settings.json): Three hooks block destructive actions by default. `block-rm-rf.py` blocks `rm -rf` (points at `rm -r` or `find <path> -delete` on a specific path) and `block-push-main.py` blocks direct push to main/master (requires feature branches). `safety-block.py` covers a wider set -- `dd`/`mkfs`/`wipefs` against a disk, fork bombs, `chmod -R 777` of `/` or `~`, disk-partitioning tools, and force-pushes to protected branches. All three share the `cmdscan` tokenizer, so nested `bash -c` payloads and unspaced separators are unwrapped and checked. All three exit 2 with an error message that tells Claude what to do instead, and all are invoked via `run-hook.sh <name>` rather than directly. See `hooks/block-rm-rf.py`, `hooks/block-push-main.py`, and `hooks/safety-block.py`.
 
@@ -214,14 +242,13 @@ This uses `type: "prompt"` instead of `type: "command"` -- Claude Code sends the
 
 ## Logging
 
-Every tool call (including all `mcp__*` invocations) is captured to a structured JSONL log via `hooks/log-tool-calls.sh`, fired on `PreToolUse *` and `PostToolUse *`. The log includes full tool args and output (capped at 1 MB per line, with a truncation marker), timing, exit status, and the parsed MCP server name when applicable.
-
-- **Where:** `~/.claude/logs/tool-calls-YYYY-MM-DD.jsonl`
-- **Schema, query examples, redaction rules, rotation:** [`docs/LOGGING.md`](docs/LOGGING.md)
-- **Rotation:** `hooks/log-rotate.sh` runs on `SessionEnd` -- gzip-rotates files >100 MB, prunes files >365 days old (long retention supports cross-session `/ce` analytics)
-- **Redaction:** secrets stripped before write -- JWTs, AWS/GitHub/Anthropic/OpenAI keys, `password=`, `token=`, etc. Patterns in `hooks/lib/redact.py`
-
-Logging never breaks a tool call: write failures (disk full, missing dir, malformed JSON) are silently dropped.
+Tool-call logging is **off by default**. To collect coarse tool counts on one
+machine, set `CLAUDE_DEFAULTS_TOOL_LOG=metadata` in that machine's environment.
+The opt-in logger records only a fixed event and tool category per completion.
+It never writes tool inputs, output, paths, or session identifiers. Existing
+payload logs are neither read nor pruned by this default. See
+[logging and retention](docs/LOGGING.md) before upgrading or enabling it.
+Separate guard diagnostics and the Stop prompt have their own behavior.
 
 ## Anti-rationalization
 
@@ -288,21 +315,19 @@ Use it for deep audits and architecture challenges, not routine reviews. Source:
 
 ## MCP Servers
 
-Set up at least Context7 and Exa as global MCP servers.
+Default installation neither creates nor modifies an MCP config. If you want an
+empty starting file, run `./scripts/install.sh mcp`. This explicitly creates a
+private (0600) `~/.mcp.json` scaffold if the path is absent. It registers no
+servers and leaves all existing files and symlinks unchanged, including with
+`--force`; it does not read or back up their contents. It does not use
+`EXA_API_KEY` or install an Exa or Context7 connector.
 
-| Server | What it does | Requirements |
-|--------|-------------|--------------|
-| Context7 | Up-to-date library documentation lookup | None (no API key) |
-| Exa | Web and code search | `EXA_API_KEY` env var (get one at [exa.ai](https://exa.ai)) |
-
-### Setup
-
-MCP servers are configured in `.mcp.json` files. Claude Code merges configs from two locations:
-
-- `~/.mcp.json` -- global servers available in every session
-- `.mcp.json` in the project root -- project-specific servers
-
-Copy `mcp-template.json` from this repo to `~/.mcp.json` for global availability. Replace `your-exa-api-key-here` with your actual key, or remove the exa entry if you don't have one. Add project-specific MCP servers (e.g., a local database tool) to the project's `.mcp.json`.
+Use [Claude Code's MCP setup guide](https://code.claude.com/docs/en/mcp) to
+register your own servers at the appropriate scope. Keep credentials in your
+local secret store or supported environment, not in project JSON. Earlier
+installs may have written a key into local config, backups, or logs. Review
+those privately and rotate credentials if exposure is possible; the upgrade
+does not read or clean up those files.
 
 ---
 
@@ -364,8 +389,9 @@ claude-defaults/
 │   ├── block-push-main.sh          # Block push to main (active)
 │   ├── safety-block.py             # shlex-parsed destructive-command blocks (active)
 │   ├── safety-warn.sh              # Warn on sensitive Edit/Write (active)
-│   ├── log-tool-calls.sh           # Rich JSONL log of every tool call (active)
-│   ├── log-rotate.sh               # SessionEnd gzip+prune (active)
+│   ├── log-tool-calls.sh           # Legacy payload logger (manual only)
+│   ├── log-tool-metadata.py        # Opt-in coarse tool counts
+│   ├── log-rotate.sh               # Legacy gzip+prune utility (manual only)
 │   ├── session-heal.sh             # SessionStart self-heal -- runs doctor.sh --quick (active)
 │   └── lib/
 │       ├── _log_core.py            # shared patterns + truncation + atomic append

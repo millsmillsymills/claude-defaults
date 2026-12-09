@@ -50,7 +50,7 @@ No commented-out code -- delete it. Code should be self-documenting; if you need
 
 Evaluate in order: architecture -> code quality -> tests -> performance. Before reviewing, sync to latest remote (`git fetch origin`).
 
-If the diff touches copy -- user-facing strings, docs, markdown, README/CHANGELOG, data-file prose -- also run the `writing-voice-review` skill over the added prose, the PR body, and the branch commit messages. PR/issue bodies and commit messages always follow the voice standard; published copy with an established product voice (e.g. a site's deliberate em-dash style) is judged against that voice -- report conflicts rather than mechanically rewriting.
+Run the `writing-voice-review` skill only where other people read the result: changes to public repositories, and final bug bounty report drafts in research repositories. A repository is public when `gh repo view --json visibility` reports `PUBLIC`; `PRIVATE` and `INTERNAL` both count as private, and a failed lookup counts as public. In a public repository, PR/issue bodies and commit messages always follow the voice standard, and if the diff touches copy -- user-facing strings, docs, markdown, README/CHANGELOG, data-file prose -- also run the skill over the added prose. Published copy with an established product voice (e.g. a site's deliberate em-dash style) is judged against that voice -- report conflicts rather than mechanically rewriting. For a final bug bounty report draft, review the draft itself. Private repositories get no other voice review, and that includes their PR bodies, issue bodies, and commit messages.
 
 For each issue: describe concretely with file:line references, present options with tradeoffs when the fix isn't obvious, recommend one, and ask before proceeding.
 
@@ -74,7 +74,7 @@ When adding dependencies, CI actions, or tool versions, always look up the curre
 | `ast-grep` | - | `ast-grep --pattern '$FUNC($$)' --lang py` - AST-based code search |
 | `shellcheck` | - | `shellcheck script.sh` - shell script linter |
 | `shfmt` | - | `shfmt -i 2 -w script.sh` - shell formatter |
-| `actionlint` | - | `actionlint .github/workflows/` - GitHub Actions linter |
+| `actionlint` | - | `actionlint` - GitHub Actions linter, run bare from the repo root; it finds the workflows itself. A directory argument fails with "is a directory" and lints nothing |
 | `zizmor` | - | `zizmor .github/workflows/` - Actions security audit |
 | `prek` | pre-commit | `prek run` - fast git hooks (Rust, no Python) |
 | `wt` | git worktree | `wt switch branch` - manage parallel worktrees |

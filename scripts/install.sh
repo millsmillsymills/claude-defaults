@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
+umask 077
+# Old installers interpolated this into JSON. Do not pass it to children.
+unset EXA_API_KEY
 
 # Hybrid installer: symlinks for content, jq-merge for settings.json.
 #
@@ -34,7 +37,7 @@ usage() {
   echo ""
   echo "Components:"
   echo "  settings    Install/merge ~/.claude/settings.json"
-  echo "  mcp         Install ~/.mcp.json (substitutes EXA_API_KEY if set)"
+  echo "  mcp         Explicitly create a private empty ~/.mcp.json if absent"
   echo "  claude-md   Symlink ~/.claude/CLAUDE.md -> repo template"
   echo "  statusline  Symlink ~/.claude/statusline.sh -> repo script"
   echo "  commands    Symlink each commands/*.md"
@@ -42,7 +45,7 @@ usage() {
   echo "  agents      Symlink each agents/*.md"
   echo "  skills      Per-skill directory symlinks (skips pre-existing dirs)"
   echo "  logs-dir    Create ~/.claude/logs/ (real dir)"
-  echo "  all         Install everything (default)"
+  echo "  all         Install defaults; do not change MCP configuration (default)"
   echo ""
   echo "Options:"
   echo "  --dry-run   Show what would be done without making changes"
@@ -130,22 +133,23 @@ install_symlink() {
   ok "$desc -> $dst"
 }
 
-# Merge an existing settings.json with the repo template into `out`.
-# Per hook event, drop the groups that are ours (any command referencing
-# /.claude/hooks/) and append the template's groups, then unique:
-# - Dropping ours-then-replacing strands no renamed hook: a stale group calling
-#   the old name is ours, so it's removed and the template's new-name group
-#   takes its place (a plain concat + unique kept both as distinct objects).
-# - User-authored groups (and whole events only the user has) survive untouched.
-# - The final unique collapses identical groups, including the prompt-type Stop
-#   hook that carries no command for the ours-test to match.
-# The merge is stable on re-run (idempotent), which is what lets the caller
-# treat a byte-identical result as "no change needed".
+# Remove only exact current/retired managed handler identities. A mixed group
+# keeps its matcher and every other handler in order; unknown/custom groups
+# are not sorted or deduplicated. Appending defaults after stripping their
+# exact copies makes a normal reinstall idempotent.
 merge_settings() {
   local existing="$1" out="$2"
-  jq -s '
+  jq -s --slurpfile historical "${REPO_DIR}/scripts/managed-hook-migrations.json" '
+        def identity($event; $group): [$event, ($group.matcher // "*"), .];
         .[0] as $existing | .[1] as $new |
+        ($existing.hooks // {}) as $eh |
+        ($new.hooks // {}) as $nh |
+        ($historical[0] + [
+            $nh | to_entries[] | .key as $event | .value[] as $group |
+            $group.hooks[] | identity($event; $group)
+        ]) as $managed |
         $existing * $new |
+        .cleanupPeriodDays = ($existing.cleanupPeriodDays // $new.cleanupPeriodDays) |
         .permissions.deny = (
             ($existing.permissions.deny // []) +
             ($new.permissions.deny // []) | unique
@@ -155,18 +159,18 @@ merge_settings() {
             ($new.permissions.allow // []) | unique
         ) |
         .hooks = (
-            ($existing.hooks // {}) as $eh |
-            ($new.hooks // {}) as $nh |
             reduce ((($eh | keys) + ($nh | keys)) | unique[]) as $event ({};
                 .[$event] = (
-                    [ ($eh[$event] // [])[]
-                      | select(
-                          [ .hooks[]?.command // "" ]
-                          | map(contains("/.claude/hooks/")) | any | not
-                        )
+                    [ ($eh[$event] // [])[] as $group |
+                      if (($group.hooks | type) != "array") or (($group.hooks | length) == 0)
+                      then $group
+                      else
+                        $group | .hooks |= map(
+                            identity($event; $group) as $id | select(any($managed[]; . == $id) | not)
+                        ) | select((.hooks | length) > 0)
+                      end
                     ]
                     + ($nh[$event] // [])
-                    | unique
                 )
             )
         )
@@ -255,68 +259,28 @@ install_settings() {
 
 install_mcp() {
   log "--- mcp ---"
-  local target="${HOME}/.mcp.json"
-
+  local target="${HOME}/.mcp.json" result
   if [ "$DRY_RUN" = "1" ]; then
-    dry "mcp config to $target"
+    dry "create empty private scaffold at $target only if missing"
     return
   fi
-
-  if { [ -e "$target" ] || [ -L "$target" ]; } && [ "$FORCE" != "1" ]; then
-    skip "$target (already exists; --force to overwrite)"
-    return
+  if ! command -v python3 >/dev/null 2>&1; then
+    warn "python3 is required to create an MCP scaffold safely."
+    return 1
   fi
-
-  # A symlink at $target: a later `jq ... >"$target"` would follow the link and
-  # overwrite its target (a real file elsewhere) instead of replacing the link.
-  # Back up where it pointed, record the link so uninstall can explain it, then
-  # remove the link so the write lands on a fresh regular file here. (`-f`/`-L`
-  # together also reach a dangling link, which would otherwise be written
-  # through to create a file at the dead destination.)
-  if [ -L "$target" ]; then
-    local link_dest
-    link_dest=$(readlink "$target")
-    if [ -f "$target" ]; then
-      ensure_backup_dir
-      cp -pL "$target" "${BACKUP_DIR}/mcp.json"
-      log "backed up symlink target: ${link_dest} -> ${BACKUP_DIR}/mcp.json"
-      manifest_add "mcpbackup ${BACKUP_DIR}/mcp.json"
-    fi
-    manifest_add "mcpsymlink ${target} ${link_dest}"
-    warn "replaced symlink ${target} (was -> ${link_dest}) with a real file"
-    rm -f "$target"
-  fi
-
-  # We only reach here with the target absent or --force set. Back up an
-  # existing file before overwriting (it lives in $HOME, outside the
-  # ~/.claude backup snapshot, so record the backup path in the manifest);
-  # if it's a fresh creation, record that so uninstall can remove it.
-  local fresh=0
-  if [ -f "$target" ]; then
-    ensure_backup_dir
-    cp -p "$target" "${BACKUP_DIR}/mcp.json"
-    log "backed up: $target -> ${BACKUP_DIR}/mcp.json"
-    manifest_add "mcpbackup ${BACKUP_DIR}/mcp.json"
-  else
-    fresh=1
-  fi
-
-  if [ -n "${EXA_API_KEY:-}" ]; then
-    jq --arg key "$EXA_API_KEY" \
-      '.mcpServers.exa.env.EXA_API_KEY = $key' \
-      "${REPO_DIR}/mcp-template.json" >"$target"
-    ok "mcp config -> $target (EXA_API_KEY substituted)"
-  else
-    jq 'del(.mcpServers.exa)' \
-      "${REPO_DIR}/mcp-template.json" >"$target"
-    ok "mcp config -> $target (exa removed -- set EXA_API_KEY to include)"
-  fi
-
-  # Record the checksum after writing so uninstall can detect post-install
-  # edits and refuse to delete a file the user has since changed.
-  if [ "$fresh" = "1" ]; then
-    manifest_add "created ${target} $(file_sha256 "$target")"
-  fi
+  result=$( (
+    unset EXA_API_KEY
+    exec python3 "${REPO_DIR}/hooks/lib/private_paths.py" mcp
+  )) ||
+    return 1
+  case "$result" in
+  created) ok "empty MCP scaffold -> $target (no connectors installed)" ;;
+  existing) skip "$target (existing file or link retained, even with --force)" ;;
+  *)
+    warn "Could not verify the MCP scaffold result."
+    return 1
+    ;;
+  esac
 }
 
 install_claude_md() {
@@ -401,25 +365,23 @@ install_logs_dir() {
     dry "create real dir ${CLAUDE_DIR}/logs/"
     return
   fi
-  # 0700: tool-call logs hold command args/output (and any secret that slips
-  # redaction) and must not be readable by other local users. `mkdir -m` sets
-  # the mode at creation so the dir is never briefly world-readable; the chmod
-  # also tightens a dir left at 0755 by an earlier install.
-  [ -d "${CLAUDE_DIR}/logs" ] || mkdir -m 700 "${CLAUDE_DIR}/logs"
-  chmod 700 "${CLAUDE_DIR}/logs"
+  if ! command -v python3 >/dev/null 2>&1; then
+    warn "python3 is required to verify and protect the diagnostic directory."
+    return 1
+  fi
+  python3 "${REPO_DIR}/hooks/lib/private_paths.py" logs-install || return 1
   ok "logs directory: ${CLAUDE_DIR}/logs"
 }
 
 install_all() {
+  install_logs_dir
   install_settings
-  install_mcp
   install_claude_md
   install_statusline
   install_commands
   install_hooks
   install_agents
   install_skills
-  install_logs_dir
 }
 
 # Parse arguments
