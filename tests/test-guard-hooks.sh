@@ -416,6 +416,127 @@ git -C "$bare_repo" checkout -q -b feature
   fail_msg "push: bare 'git push' on feature was blocked (expected allow)"
 rm -rf "$bare_repo"
 
+# === push-main allowlist: ~/.claude/push-main-allowlist pairs a repo root with its push URL ===
+allow_home=$(mktemp -d)
+allowed_repo=$(mktemp -d)
+other_repo=$(mktemp -d)
+allowed_url=https://example.com/allowed.git
+for r in "$allowed_repo" "$other_repo"; do
+  git -C "$r" init -q -b main &&
+    git -C "$r" -c user.email=test@example.com -c user.name=test \
+      commit -q --allow-empty -m init
+done
+git -C "$allowed_repo" remote add origin "$allowed_url"
+git -C "$allowed_repo" remote add elsewhere https://example.com/elsewhere.git
+git -C "$other_repo" remote add origin "$allowed_url"
+mkdir -p "$allow_home/.claude"
+printf '# allowed repos\n  %s  %s  # trailing comment\n' "$allowed_repo" "$allowed_url" \
+  >"$allow_home/.claude/push-main-allowlist"
+allow_rc() { # repo cmd [session-cwd]
+  jq -nc --arg c "$2" --arg d "${3:-$1}" \
+    '{tool_name:"Bash", cwd:$d, tool_input:{command:$c}}' |
+    (cd "$1" && HOME="$allow_home" "$PWD_HOOK/block-push-main.py") >/dev/null 2>&1
+  echo $?
+}
+expect_allowlisted() { # cmd label
+  [ "$(allow_rc "$allowed_repo" "$1")" = "0" ] || fail_msg "allowlist: $2 was blocked"
+}
+expect_not_allowlisted() { # cmd label
+  [ "$(allow_rc "$allowed_repo" "$1")" = "2" ] || fail_msg "allowlist: $2 was allowed"
+}
+expect_allowlisted "git push origin main" "push to main from a listed repo"
+expect_allowlisted "git push -u origin main" "push -u to main from a listed repo"
+expect_allowlisted "git push origin HEAD:main" "HEAD:main refspec from a listed repo"
+[ "$(allow_rc "$other_repo" "git push origin main")" = "2" ] ||
+  fail_msg "allowlist: push to main from an unlisted repo was allowed"
+[ "$(allow_rc "$allowed_repo" "git push origin main" "$other_repo")" = "2" ] ||
+  fail_msg "allowlist: session cwd in an unlisted repo was allowed"
+[ "$(
+  jq -nc --arg c "git push origin main" '{tool_name:"Bash", tool_input:{command:$c}}' |
+    (cd "$allowed_repo" && HOME="$allow_home" "$PWD_HOOK/block-push-main.py") >/dev/null 2>&1
+  echo $?
+)" = "2" ] ||
+  fail_msg "allowlist: envelope without cwd was allowed"
+# Destination: only the listed push URL counts, whatever the remote is called.
+expect_not_allowlisted "git push" "bare push (remote comes from config)"
+expect_not_allowlisted "git push elsewhere main" "push to a remote with a different URL"
+expect_not_allowlisted "git push $other_repo main" "push to a path remote"
+expect_not_allowlisted "git push https://example.com/x.git main" "push to a URL remote"
+git -C "$allowed_repo" config remote.origin.pushurl https://example.com/elsewhere.git
+expect_not_allowlisted "git push origin main" "push after pushurl points elsewhere"
+git -C "$allowed_repo" config --unset remote.origin.pushurl
+[ "$(GIT_CONFIG_PARAMETERS="'remote.origin.pushurl=x'" allow_rc "$allowed_repo" "git push origin main")" = "2" ] ||
+  fail_msg "allowlist: GIT_CONFIG_PARAMETERS in the environment was allowed"
+# Shape: anything that could run a second command or add a flag.
+expect_not_allowlisted "git push origin main; git -C $other_repo push origin main" "a second push after the plain one"
+[ "$(GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.sshCommand GIT_CONFIG_VALUE_0=true \
+  allow_rc "$allowed_repo" "git push origin main")" = "2" ] ||
+  fail_msg "allowlist: GIT_CONFIG_COUNT in the environment was allowed"
+expect_not_allowlisted "git push origin main \"\$(true)\"" "quoted command substitution argument"
+expect_not_allowlisted "git push origin main \"\`true\`\"" "quoted backtick argument"
+expect_not_allowlisted "git push origin main <(true)" "process substitution argument"
+expect_not_allowlisted "git push origin main {,--force}" "brace expansion argument"
+expect_not_allowlisted "git push origin +main" "force refspec"
+expect_not_allowlisted "git push --force origin main" "--force flag"
+expect_not_allowlisted "git push --repo=origin main" "--repo flag"
+expect_not_allowlisted "git push --all origin" "--all flag"
+expect_not_allowlisted "git -C $other_repo push origin main" "git -C redirect"
+expect_not_allowlisted "git --git-dir=$other_repo/.git push origin main" "--git-dir redirect"
+expect_not_allowlisted "git --git-dir $other_repo/.git push origin main" "split --git-dir redirect"
+expect_not_allowlisted "git -c core.worktree=$other_repo push origin main" "git -c option"
+expect_not_allowlisted "GIT_DIR=$other_repo/.git git push origin main" "GIT_DIR prefix"
+expect_not_allowlisted "env GIT_DIR=$other_repo/.git git push origin main" "env GIT_DIR prefix"
+expect_not_allowlisted "env -C $other_repo git push origin main" "env -C launcher"
+expect_not_allowlisted "cd $other_repo && git push origin main" "cd before the push"
+expect_not_allowlisted "(pushd $other_repo; git push origin main)" "pushd before the push"
+expect_not_allowlisted "bash -c 'cd $other_repo && git push origin main'" "cd inside bash -c"
+# Deleting main is never exempt, in any spelling.
+expect_not_allowlisted "git push origin :main" "delete refspec :main"
+expect_not_allowlisted "git push origin :refs/heads/main" "delete refspec :refs/heads/main"
+expect_not_allowlisted "git push --delete origin main" "--delete flag"
+expect_not_allowlisted "git push -d origin main" "-d flag"
+expect_not_allowlisted "git push origin --delete main" "--delete flag after the remote"
+# Config or environment that takes over the transport disables the exemption.
+for key in core.sshCommand remote.origin.vcs remote.origin.receivepack \
+  url.https://example.com/.pushInsteadOf http.proxy http.https://example.com/.proxy \
+  core.hooksPath; do
+  git -C "$allowed_repo" config "$key" x
+  expect_not_allowlisted "git push origin main" "push with $key set in repo config"
+  git -C "$allowed_repo" config --unset "$key"
+done
+for var in GIT_SSH GIT_SSH_COMMAND GIT_PROXY_COMMAND; do
+  export "$var=x"
+  [ "$(allow_rc "$allowed_repo" "git push origin main")" = "2" ] ||
+    fail_msg "allowlist: $var in the environment was allowed"
+  unset "$var"
+done
+expect_allowlisted "git push origin main" "plain push after config cleanup"
+# The agent cannot write the allowlist through Bash; reading it stays allowed.
+expect_allowlist_write_blocked() { # cmd
+  [ "$(allow_rc "$allowed_repo" "$1")" = "2" ] ||
+    fail_msg "allowlist: write via '$1' was allowed"
+}
+expect_allowlist_write_blocked "echo x >> ~/.claude/push-main-allowlist"
+expect_allowlist_write_blocked "echo x | tee -a ~/.claude/push-main-allowlist"
+expect_allowlist_write_blocked "cp /tmp/x ~/.claude/push-main-allowlist"
+expect_allowlist_write_blocked "sed -i '' s/a/b/ ~/.claude/push-main-allowlist"
+expect_allowlist_write_blocked "bash -c 'echo x >~/.claude/push-main-allowlist'"
+expect_allowlist_write_blocked "cat /tmp/x > ~/.claude/push-main-allow\"\"list"
+expect_allowlisted "cat ~/.claude/push-main-allowlist" "reading the allowlist with cat"
+expect_allowlisted "grep repo ~/.claude/push-main-allowlist" "reading the allowlist with grep"
+# The allowlist file itself: absent, or a relative entry, exempts nothing.
+empty_home=$(mktemp -d)
+[ "$(
+  jq -nc --arg c "git push origin main" --arg d "$allowed_repo" \
+    '{tool_name:"Bash", cwd:$d, tool_input:{command:$c}}' |
+    (cd "$allowed_repo" && HOME="$empty_home" "$PWD_HOOK/block-push-main.py") >/dev/null 2>&1
+  echo $?
+)" = "2" ] ||
+  fail_msg "allowlist: missing allowlist file did not block"
+printf '. %s\n' "$allowed_url" >"$allow_home/.claude/push-main-allowlist"
+expect_not_allowlisted "git push origin main" "relative allowlist entry"
+rm -rf "$allow_home" "$allowed_repo" "$other_repo" "$empty_home"
+
 # === #132: residual fail-open / under-block gaps in the shared tokenizer ===
 # Item 1: nesting past _MAX_DEPTH (5) must fail closed, not silently allow. A
 # benign command 6 levels deep is the clean signal -- before the fix it was
