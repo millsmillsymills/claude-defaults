@@ -424,6 +424,23 @@ got=$(jq '[.hooks.Stop[]?] | length' "$TEST_HOME13/.claude/settings.json")
 export HOME="$HOME2_OLD"
 rm -rf "$TEST_HOME13"
 
+# A retired Stop handler (e.g. an earlier prompt wording) listed in
+# managed-hook-migrations.json must be stripped on re-merge, not kept beside its successor.
+TEST_HOME13B=$(mktemp -d -t claude-defaults-stopretired.XXXXXX)
+export HOME="$TEST_HOME13B"
+mkdir -p "$TEST_HOME13B/.claude"
+jq '{hooks: {Stop: [{hooks: [.[] | select(.[0] == "Stop") | .[2]]}]}}' \
+  "$REPO_DIR/scripts/managed-hook-migrations.json" >"$TEST_HOME13B/.claude/settings.json"
+seeded=$(jq '[.hooks.Stop[].hooks[]] | length' "$TEST_HOME13B/.claude/settings.json")
+[ "$seeded" -ge 1 ] || fail_msg "stop-retired: managed-hook-migrations.json lists no retired Stop handler"
+bash "$REPO_DIR/scripts/install.sh" settings >/dev/null || fail_msg "stop-retired: install failed"
+left=$(jq --slurpfile m "$REPO_DIR/scripts/managed-hook-migrations.json" \
+  '[.hooks.Stop[]?.hooks[]? as $h | $m[0][] | select(.[0] == "Stop" and .[2] == $h)] | length' \
+  "$TEST_HOME13B/.claude/settings.json")
+[ "$left" = "0" ] || fail_msg "stop-retired: $left retired Stop handler(s) survived re-merge"
+export HOME="$HOME2_OLD"
+rm -rf "$TEST_HOME13B"
+
 # #87-force: --force over a byte-identical file must still take the rewrite path
 # (backup + "merged settings"), never the content-aware skip, and must not
 # duplicate entries.

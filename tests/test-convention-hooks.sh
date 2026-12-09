@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Convention hooks. Hooks A (warn-merge-after-pr.sh), B
-# (stop-check-clean-repo.sh), and D (safety-warn.sh JSON) are covered here. Each
+# (stop-check-clean-repo.sh), D (safety-warn.sh JSON), and F (stop-guard.sh)
+# are covered here. Each
 # case synthesizes the hook's stdin JSON and asserts on exit code / stdout. A
 # throwaway HOME keeps marker files out of the real ~/.claude.
 set -uo pipefail
@@ -104,6 +105,14 @@ tr_edit="$(mk_transcript Edit)"
 [ "$(run_b "$repo" B1 "$tr_edit")" = 2 ] || fail_msg "B: dirty+Edit should nudge (exit 2)"
 [ "$(run_b "$repo" B1 "$tr_edit")" = 0 ] || fail_msg "B: second call same session should allow stop (exit 0)"
 
+# dirty+Edit while a background agent runs -> no nudge and the marker is not spent.
+jq -nc --arg c "$repo" --arg t "$tr_edit" \
+  '{cwd:$c,session_id:"B5",transcript_path:$t,hook_event_name:"Stop",
+    background_tasks:[{id:"a",type:"subagent",status:"running"}]}' |
+  HOME="$TMPHOME" bash "$B" >/dev/null 2>&1 || fail_msg "B: running agent should defer the nudge"
+[ ! -e "$TMPHOME/.claude/state/clean-nudged-B5" ] || fail_msg "B: deferred nudge spent its marker"
+[ "$(run_b "$repo" B5 "$tr_edit")" = 2 ] || fail_msg "B: nudge did not fire after the agent finished"
+
 # clean tree -> no nudge.
 git -C "$repo" commit -qam two
 [ "$(run_b "$repo" B2 "$tr_edit")" = 0 ] || fail_msg "B: clean tree should not nudge"
@@ -128,8 +137,10 @@ run_c() { # sid -> runs the SessionEnd cleanup hook
 # Seed markers for two sessions; cleanup of C1 removes only C1's markers.
 : >"$TMPHOME/.claude/state/pr-created-C1"
 : >"$TMPHOME/.claude/state/clean-nudged-C1"
+: >"$TMPHOME/.claude/state/stop-reprompts-C1"
 : >"$TMPHOME/.claude/state/pr-created-C2"
 run_c C1
+[ ! -e "$TMPHOME/.claude/state/stop-reprompts-C1" ] || fail_msg "C: did not remove stop-reprompts marker"
 [ ! -e "$TMPHOME/.claude/state/pr-created-C1" ] || fail_msg "C: did not remove pr-created marker"
 [ ! -e "$TMPHOME/.claude/state/clean-nudged-C1" ] || fail_msg "C: did not remove clean-nudged marker"
 [ -e "$TMPHOME/.claude/state/pr-created-C2" ] || fail_msg "C: removed another session's marker"
@@ -190,6 +201,93 @@ run_e end E2 "$E_REPO"
 run_e start E3 "$TMPHOME"
 [ -z "$(e_marker)" ] || fail_msg "E: non-repo cwd should not claim a marker"
 [ ! -s "$_e_out" ] || fail_msg "E: non-repo cwd should emit nothing"
+
+# === Hook F: stop-guard.sh -- re-prompt cap and background-agent wait ===
+F="hooks/stop-guard.sh"
+_f_out="$(mktemp "$TMPHOME/f_out.XXXXXX")"
+
+run_f() { # sid stop_hook_active background_tasks_json
+  jq -nc --arg s "$1" --argjson a "$2" --argjson b "$3" \
+    '{session_id:$s,hook_event_name:"Stop",stop_hook_active:$a,background_tasks:$b}' |
+    HOME="$TMPHOME" bash "$F" >"$_f_out" 2>/dev/null ||
+    fail_msg "F: hook exited non-zero"
+}
+f_stops() { jq -e '.continue == false' "$_f_out" >/dev/null 2>&1; }
+
+# A fresh stop and the first three re-prompts pass through; the fourth ends it.
+run_f F1 false '[]'
+f_stops && fail_msg "F: first stop should not end the turn"
+for i in 1 2 3; do
+  run_f F1 true '[]'
+  f_stops && fail_msg "F: re-prompt $i of 4 should not end the turn"
+done
+run_f F1 true '[]'
+f_stops || fail_msg "F: fourth re-prompt did not end the turn"
+
+# A stop without stop_hook_active resets the count.
+run_f F1 false '[]'
+run_f F1 true '[]'
+f_stops && fail_msg "F: count did not reset on a fresh stop"
+
+# A running subagent or workflow ends the turn; a shell task or finished agent does not.
+run_f F2 false '[{"id":"a","type":"subagent","status":"running"}]'
+f_stops || fail_msg "F: running subagent did not end the turn"
+run_f F2 false '[{"id":"w","type":"workflow","status":"pending"}]'
+f_stops || fail_msg "F: pending workflow did not end the turn"
+run_f F2 false '[{"id":"s","type":"shell","status":"running"}]'
+f_stops && fail_msg "F: running shell task should not end the turn"
+run_f F2 false '[{"id":"a","type":"subagent","status":"completed"}]'
+f_stops && fail_msg "F: completed subagent should not end the turn"
+
+# A missing background_tasks field and a corrupt counter are both tolerated.
+printf 'junk\n' >"$TMPHOME/.claude/state/stop-reprompts-F3"
+jq -nc '{session_id:"F3",hook_event_name:"Stop",stop_hook_active:true}' |
+  HOME="$TMPHOME" bash "$F" >"$_f_out" 2>/dev/null || fail_msg "F: corrupt counter exited non-zero"
+f_stops && fail_msg "F: corrupt counter should restart the count"
+[ "$(cat "$TMPHOME/.claude/state/stop-reprompts-F3")" = 1 ] || fail_msg "F: corrupt counter not reset to 1"
+
+# Only known running states defer; an unknown or capitalized terminal status runs the checks.
+run_f F4 false '[{"id":"a","type":"subagent","status":"Running"}]'
+f_stops || fail_msg "F: capitalized Running subagent did not end the turn"
+run_f F4 false '[{"id":"a","type":"subagent","status":"Completed"}]'
+f_stops && fail_msg "F: capitalized Completed subagent should not end the turn"
+run_f F4 false '[{"id":"a","type":"subagent","status":"some_new_state"}]'
+f_stops && fail_msg "F: unknown status should not end the turn"
+
+# An unexpected background_tasks shape counts as no agents; it does not end the turn.
+run_f F5 false '[{"id":"a","type":"subagent","status":3}]'
+f_stops && fail_msg "F: numeric status should not end the turn"
+run_f F5 false '{"a":{"type":"subagent","status":"running"}}'
+f_stops && fail_msg "F: object-shaped background_tasks should not end the turn"
+run_f F5 false '["a",7,null,{"id":"a","type":"subagent","status":"running"}]'
+f_stops || fail_msg "F: running subagent beside non-object entries did not end the turn"
+
+# Unparseable or non-object input ends the turn instead of leaving the loop unbounded.
+printf 'not json' | HOME="$TMPHOME" bash "$F" >"$_f_out" 2>/dev/null
+f_stops || fail_msg "F: unparseable input did not end the turn"
+printf '[]' | HOME="$TMPHOME" bash "$F" >"$_f_out" 2>/dev/null
+f_stops || fail_msg "F: non-object input did not end the turn"
+
+# An unwritable counter ends a re-prompted turn but not a fresh stop.
+long_sid=$(printf 'x%.0s' $(seq 1 300))
+run_f "$long_sid" false '[]'
+f_stops && fail_msg "F: unwritable counter on a fresh stop should not end the turn"
+run_f "$long_sid" true '[]'
+f_stops || fail_msg "F: unwritable counter on a re-prompt did not end the turn"
+
+# Path characters in session_id stay inside the state dir.
+run_f '../evil' false '[]'
+[ -f "$TMPHOME/.claude/state/stop-reprompts-___evil" ] || fail_msg "F: did not sanitize sid into state dir"
+
+# settings.json wires stop-guard.sh into Stop, and Stop[0].hooks[1] is the
+# link-check prompt that docs/HOOKS.md names by index.
+jq -e '[.hooks.Stop[].hooks[] | select(.type == "command")
+        | .command | test("[ /]stop-guard\\.sh$")] | any' settings.json >/dev/null ||
+  fail_msg "F: settings.json hooks.Stop does not run stop-guard.sh"
+jq -e '.hooks.Stop[0].hooks[1] | .type == "prompt"
+       and (.prompt | contains("links the GitHub, Linear, and Notion items"))' \
+  settings.json >/dev/null ||
+  fail_msg "F: settings.json hooks.Stop[0].hooks[1] is not the link-check prompt"
 
 echo "convention-hooks: checks ran"
 [ "$fail" -eq 0 ] || {
