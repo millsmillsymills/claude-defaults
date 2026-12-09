@@ -32,6 +32,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 
 from cmdscan import (  # noqa: E402  # ty: ignore[unresolved-import]
     DepthLimitExceeded as _DepthLimitExceeded,
+    argv_payloads as _argv_payloads,
     base as _base,
     command_start as _command_start,
     fallback_payload as _fallback_payload,
@@ -40,6 +41,9 @@ from cmdscan import (  # noqa: E402  # ty: ignore[unresolved-import]
     rm_invocation as _rm_invocation,
     segments as _segments,
     strip_redirects as _strip_redirects,
+    backtick_payloads as _backtick_payloads,
+    strip_literal_heredocs as _strip_literal_heredocs,
+    substitution_payloads as _substitution_payloads,
     tokenize as _tokenize,
 )
 from guard_io import (  # noqa: E402  # ty: ignore[unresolved-import]
@@ -515,8 +519,9 @@ def _fallback_scan(cmd: str, depth: int = 0) -> str | None:
         reason = _check_segment(seg)
         if reason:
             return reason
-        payload = _fallback_payload(seg)
-        if payload:
+        for payload in [*_argv_payloads(seg), _fallback_payload(seg)]:
+            if not payload:
+                continue
             reason = _fallback_scan(payload, depth + 1)
             if reason:
                 return reason
@@ -536,6 +541,11 @@ def scan(cmd: str, depth: int = 0) -> str | None:
     # per-segment check could never see the whole thing.
     if _RE_FORK_BOMB.match(cmd):
         return "fork bomb pattern detected."
+    cmd = _strip_literal_heredocs(cmd)
+    for payload in _backtick_payloads(cmd):
+        reason = scan(payload, depth + 1)
+        if reason:
+            return reason
     try:
         tokens = _tokenize(cmd)
     except ValueError:
@@ -548,6 +558,11 @@ def scan(cmd: str, depth: int = 0) -> str | None:
             reason = scan(payload, depth + 1)
             if reason:
                 return reason
+        for token in seg:
+            for payload in _substitution_payloads(token):
+                reason = scan(payload, depth + 1) if payload.strip() else None
+                if reason:
+                    return reason
     return None
 
 
