@@ -1,6 +1,6 @@
 {
   "$schema": "https://json.schemastore.org/claude-code-settings.json",
-  "cleanupPeriodDays": 365,
+  "cleanupPeriodDays": 30,
   "env": {
     "DISABLE_TELEMETRY": "1",
     "DISABLE_ERROR_REPORTING": "1",
@@ -18,8 +18,6 @@
       "Bash(dd *)",
       "Bash(curl *|bash*)",
       "Bash(wget *|bash*)",
-      "Bash(git push --force*)",
-      "Bash(git push *--force*)",
       "Bash(git reset --hard*)",
       "Edit(~/.bashrc)",
       "Edit(~/.bash_profile)",
@@ -44,29 +42,6 @@
       "Edit(~/.config/anthropic/**)",
       "Edit(~/.cargo/credentials.toml)",
       "Edit(~/.config/op/**)",
-      "Write(~/.bashrc)",
-      "Write(~/.bash_profile)",
-      "Write(~/.bash_login)",
-      "Write(~/.profile)",
-      "Write(~/.zshrc)",
-      "Write(~/.zprofile)",
-      "Write(~/.zshenv)",
-      "Write(~/.ssh/**)",
-      "Write(~/.gnupg/**)",
-      "Write(~/.aws/**)",
-      "Write(~/.azure/**)",
-      "Write(~/.config/gh/**)",
-      "Write(~/.git-credentials)",
-      "Write(~/.docker/config.json)",
-      "Write(~/.kube/**)",
-      "Write(~/.npmrc)",
-      "Write(~/.pypirc)",
-      "Write(~/.gem/credentials)",
-      "Write(~/.config/gcloud/**)",
-      "Write(~/.netrc)",
-      "Write(~/.config/anthropic/**)",
-      "Write(~/.cargo/credentials.toml)",
-      "Write(~/.config/op/**)",
       "Read(~/.ssh/**)",
       "Read(~/.gnupg/**)",
       "Read(~/.aws/**)",
@@ -91,7 +66,11 @@
       "Read(~/Library/Application Support/**/electrum*/**)",
       "Read(~/Library/Application Support/**/exodus*/**)",
       "Read(~/Library/Application Support/**/phantom*/**)",
-      "Read(~/Library/Application Support/**/solflare*/**)"
+      "Read(~/Library/Application Support/**/solflare*/**)",
+      "Bash(git push --force)",
+      "Bash(git push --force *)",
+      "Bash(git push -f)",
+      "Bash(git push -f *)"
     ],
     "allow": [
       "Bash(rg:*)",
@@ -146,7 +125,13 @@
       "Bash(zizmor:*)",
       "Bash(prek:*)",
       "Bash(make:*)",
-      "Bash(trash:*)"
+      "Bash(trash:*)",
+      "Bash(dig:*)",
+      "Bash(delv:*)",
+      "Bash(xxd:*)",
+      "Bash(openssl version)",
+      "Bash(openssl s_client:*)",
+      "Bash(openssl x509:*)"
     ]
   },
   "hooks": {
@@ -200,15 +185,6 @@
         ]
       },
       {
-        "matcher": "*",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "$HOME/.claude/hooks/run-hook.sh log-tool-calls.sh pre"
-          }
-        ]
-      },
-      {
         "matcher": "Bash|Write",
         "hooks": [
           {
@@ -233,7 +209,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "$HOME/.claude/hooks/run-hook.sh log-tool-calls.sh post"
+            "command": "if [ \"${CLAUDE_DEFAULTS_TOOL_LOG:-}\" = metadata ]; then \"$HOME/.claude/hooks/run-hook.sh\" log-tool-metadata.py; fi"
           }
         ]
       }
@@ -265,10 +241,6 @@
     "SessionEnd": [
       {
         "hooks": [
-          {
-            "type": "command",
-            "command": "$HOME/.claude/hooks/run-hook.sh log-rotate.sh"
-          },
           {
             "type": "command",
             "command": "$HOME/.claude/hooks/run-hook.sh cleanup-session-markers.sh"

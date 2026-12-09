@@ -21,7 +21,7 @@ count_files() {
 TEST_HOME=$(mktemp -d -t claude-hooks-test.XXXXXX)
 trap 'rm -rf "$TEST_HOME"' EXIT
 export HOME="$TEST_HOME"
-mkdir -p "$TEST_HOME/.claude/logs"
+mkdir -m 700 "$TEST_HOME/.claude" "$TEST_HOME/.claude/logs"
 
 # === safety-block.py (fixture smoke test) ===
 # Full pattern/bypass coverage lives in test-guard-hooks.sh; here we only
@@ -40,28 +40,29 @@ printf '[]' | hooks/safety-block.py ||
   fail_msg "safety-block.py did not fail open on non-object JSON"
 [ -e "$HOME/.claude/logs/hook-errors.log" ] && fail_msg "safety-block.py logged on benign malformed input"
 # A scan crash must fail CLOSED and LOUD: exit 2 (block the command), warn on
-# stderr, and leave a durable hook-errors.log entry WITH a traceback -- a guard
+# stderr, and leave a durable hook-errors.log entry without exception content — a guard
 # that cannot run must refuse, not allow, and must not be silent.
 echo "  testing safety-block.py fail-closed + loud on scan crash"
-python3 - <<'PY' 2>/tmp/sb-stderr
+python3 - <<'PY' 2>"$TEST_HOME/sb-stderr"
 import importlib.util, io, sys
 spec = importlib.util.spec_from_file_location("sb", "hooks/safety-block.py")
 m = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(m)
 def boom(_seg):
-    raise RuntimeError("boom")
+    raise RuntimeError("SYNTHETIC_PRIVATE_EXCEPTION")
 m._CHECKS = [(boom, "x")]
 sys.stdin = io.StringIO('{"tool_input":{"command":"echo hi"}}')
 sys.exit(m.main())
 PY
 rc=$?
 [ "$rc" -eq 2 ] || fail_msg "safety-block.py did not fail closed on scan crash (rc=$rc)"
-[ -s /tmp/sb-stderr ] || fail_msg "safety-block.py scan crash not warned to stderr"
+[ -s "$TEST_HOME/sb-stderr" ] || fail_msg "safety-block.py scan crash not warned to stderr"
 grep -q "safety-block.py scan-error" "$HOME/.claude/logs/hook-errors.log" 2>/dev/null ||
   fail_msg "safety-block.py scan crash not recorded in hook-errors.log"
-grep -q "RuntimeError: boom" "$HOME/.claude/logs/hook-errors.log" 2>/dev/null ||
-  fail_msg "safety-block.py scan crash log missing traceback"
-rm -f /tmp/sb-stderr "$HOME/.claude/logs/hook-errors.log"
+if grep -q "SYNTHETIC_PRIVATE_EXCEPTION" "$TEST_HOME/sb-stderr" "$HOME/.claude/logs/hook-errors.log"; then
+  fail_msg "safety-block.py leaked exception content"
+fi
+rm -f "$TEST_HOME/sb-stderr" "$HOME/.claude/logs/hook-errors.log"
 
 # === safety-warn.sh ===
 # Warns via JSON additionalContext on stdout (exit 0). Exit-0 stderr is
