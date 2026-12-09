@@ -127,12 +127,23 @@ check(c.command_start(["script", "-t", "log", "/dev/null", "rm"]) == 4, "command
 
 # argv_payloads pulls out a command carried mid-argv, which sits at neither
 # command_start nor the wrapper tail: `find -exec ARGV ;|+` and `script -c STR`.
-check(c.argv_payloads(["find", ".", "-exec", "rm", "-rf", "{}", "+"]) == ["rm -rf {}"], "argv find -exec")
-check(c.argv_payloads(["find", ".", "-execdir", "rm", "-rf", "{}"]) == ["rm -rf {}"], "argv find -execdir unterminated")
-check(c.argv_payloads(["sudo", "find", ".", "-exec", "rm", "-rf", "{}", "+"]) == ["rm -rf {}"], "argv find behind launcher")
+check(c.argv_payloads(["find", ".", "-exec", "rm", "-rf", "{}", "+"]) == ["rm -rf '{}'"], "argv find -exec")
+check(c.argv_payloads(["find", ".", "-execdir", "rm", "-rf", "{}"]) == ["rm -rf '{}'"], "argv find -execdir unterminated")
+check(c.argv_payloads(["sudo", "find", ".", "-exec", "rm", "-rf", "{}", "+"]) == ["rm -rf '{}'"], "argv find behind launcher")
 check(c.argv_payloads(["find", ".", "-print"]) == [], "argv find without -exec")
+# The -exec argv is re-quoted, so a `sh -c STR` inside it keeps STR whole.
+check(c.argv_payloads(["find", ".", "-exec", "bash", "-c", "rm -rf /etc", ";"]) == ["bash -c 'rm -rf /etc'"], "argv find -exec bash -c")
+check(["rm", "-rf", "/etc"] in list(c.iter_segments("find . -exec bash -c 'rm -rf /etc' \\;")), "iter_segments find -exec bash -c")
 check(c.argv_payloads(["script", "-c", "rm -rf /etc", "/dev/null"]) == ["rm -rf /etc"], "argv script -c")
+check(c.argv_payloads(["script", "-qc", "rm -rf /etc", "/dev/null"]) == ["rm -rf /etc"], "argv script -qc bundle")
+check(c.argv_payloads(["script", "--command=rm -rf /etc", "/dev/null"]) == ["rm -rf /etc"], "argv script --command=")
+check(c.argv_payloads(["script", "-q", "/dev/null"]) == [], "argv script without -c")
 check(c.argv_payloads(["ls", "-c", "x"]) == [], "argv -c outside a command-string launcher")
+# watch runs its arguments through `sh -c` unless -x/--exec is given.
+check(c.argv_payloads(["watch", "rm -rf /etc"]) == ["rm -rf /etc"], "argv quoted watch")
+check(c.argv_payloads(["watch", "-n", "5", "rm -rf /etc"]) == ["rm -rf /etc"], "argv quoted watch -n")
+check(c.argv_payloads(["watch", "-x", "rm -rf /etc"]) == [], "argv watch -x execs directly")
+check(c.argv_payloads(["echo", "watch", "x"]) == [], "argv watch as an argument")
 # Both scan paths must recurse into it -- balanced and unbalanced-quote alike, or
 # the fallback becomes the bypass (the #142 lesson).
 check(["rm", "-rf", "/etc"] in list(c.iter_segments("find . -exec rm -rf /etc +")), "iter_segments find -exec")

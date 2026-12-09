@@ -75,6 +75,22 @@ expect_block "$RMRF" 'find . -name x -exec rm -rf {} \;' "rm-rf via find -exec s
 expect_block "$RMRF" 'sudo find . -name x -exec rm -rf {} +' "rm-rf via find -exec behind sudo"
 expect_allow "$RMRF" 'find . -name node_modules -print' "find without -exec"
 expect_allow "$RMRF" 'find . -name x -exec ls -l {} +' "find -exec benign command"
+# The -exec argv is re-quoted before re-scanning, so a shell wrapper inside it
+# keeps its command string as one token.
+expect_block "$RMRF" "find . -exec bash -c 'rm -rf /tmp/x' \\;" "rm-rf via find -exec bash -c"
+expect_block "$RMRF" "find . -exec sh -c 'rm -rf \"\$1\"' _ {} \\;" "rm-rf via find -exec sh -c \$1"
+expect_allow "$RMRF" 'find . -exec grep foo {} +' "find -exec grep benign"
+expect_allow "$RMRF" "find . -exec sh -c 'grep foo \"\$1\"' _ {} \\;" "find -exec sh -c benign"
+# watch hands its arguments to `sh -c` unless -x/--exec is given.
+expect_block "$RMRF" "watch 'rm -rf /tmp/x'" "rm-rf inside quoted watch"
+expect_block "$RMRF" "watch -n 5 'rm -rf /tmp/x'" "rm-rf inside quoted watch -n"
+expect_allow "$RMRF" 'watch -n 5 git status' "watch -n benign command"
+expect_allow "$RMRF" "watch 'ls -la'" "quoted watch benign command"
+# script -c also comes bundled with other short flags or as --command=.
+expect_block "$RMRF" "script -qc 'rm -rf /tmp/x' /dev/null" "rm-rf inside script -qc"
+expect_block "$RMRF" "script --command='rm -rf /tmp/x' /dev/null" "rm-rf inside script --command="
+expect_block "$RMRF" "script --command 'rm -rf /tmp/x' /dev/null" "rm-rf inside script --command"
+expect_allow "$RMRF" "script -qc 'ls -la' /dev/null" "script -qc benign command"
 
 # === H1: block-push-main.py -- remotes with digits/dots and refspec forms ===
 PUSH="hooks/block-push-main.py"
@@ -100,6 +116,8 @@ expect_allow "$PUSH" 'git status' "push benign status"
 expect_block "$PUSH" "bash -c 'git push origin main'" "push main wrapped in bash -c"
 expect_block "$PUSH" $'echo x\ngit push origin main' "push main after newline"
 expect_allow "$PUSH" $'echo x\ngit push origin feature' "push feature after newline ok"
+expect_block "$PUSH" "watch -n 5 'git push origin main'" "push main inside quoted watch"
+expect_allow "$PUSH" "watch -n 5 'git status'" "quoted watch git status ok"
 
 # === H2: safety-block.py -- destructive commands, incl. wrapped payloads ===
 SAFETY="hooks/safety-block.py"
@@ -125,6 +143,7 @@ expect_allow "$SAFETY" 'chmod 644 file.txt' "safety benign chmod"
 expect_allow "$SAFETY" 'git push --force-with-lease origin feature' "safety force-push feature ok"
 # The #2 bypass class: payloads hidden in bash -c / sh -c / eval must NOT slip past.
 expect_block "$SAFETY" "bash -c 'rm -rf /'" "safety bash -c rm-rf"
+expect_block "$SAFETY" "watch 'rm -rf /etc'" "safety rm-rf inside quoted watch"
 expect_block "$SAFETY" "sh -c 'mkfs.ext4 /dev/sda'" "safety sh -c mkfs"
 expect_block "$SAFETY" "eval 'dd if=/dev/zero of=/dev/disk2'" "safety eval dd"
 expect_block "$SAFETY" "bash -c ':(){ :|:& };:'" "safety bash -c fork bomb"

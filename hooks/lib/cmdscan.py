@@ -324,7 +324,67 @@ def _carries_command_string(token: str) -> bool:
 # seen -- `find . -name x -exec rm -rf {} +` scanned only as a `find`.
 _FIND_EXEC_FLAGS = {"-exec", "-execdir", "-ok", "-okdir"}
 _EXEC_TERMINATORS = {";", "+"}
-_COMMAND_STRING_FLAGS = {"script": {"-c", "--command"}}
+_WATCH_EXEC_FLAGS = {"-x", "--exec"}
+
+
+def _is_short_bundle(token: str) -> bool:
+    return len(token) > 1 and token[0] == "-" and token[1] != "-"
+
+
+def _find_exec_payloads(seg: list[str]) -> list[str]:
+    """Each `find -exec ARGV ;|+` argv, re-quoted so a `sh -c 'STR'` inside it
+    keeps STR as one token when re-scanned (a plain space-join split it apart).
+    """
+    out: list[str] = []
+    i = 0
+    while i < len(seg):
+        if seg[i] in _FIND_EXEC_FLAGS:
+            i += 1
+            argv: list[str] = []
+            while i < len(seg) and seg[i] not in _EXEC_TERMINATORS:
+                argv.append(seg[i])
+                i += 1
+            if argv:
+                out.append(shlex.join(argv))
+        i += 1
+    return out
+
+
+def _watch_payloads(seg: list[str], start: int) -> list[str]:
+    """The command a launcher-position `watch` runs, as one shell string.
+
+    Without `-x`/`--exec`, watch joins its arguments and hands them to `sh -c`,
+    so `watch 'rm -rf x'` runs `rm` even though the token at `command_start` is
+    the whole quoted string.
+    """
+    for i in range(start):
+        if base(seg[i]) != "watch":
+            continue
+        end = _skip_launcher_args(seg, i + 1, "watch")
+        execs = any(
+            flag in _WATCH_EXEC_FLAGS or (_is_short_bundle(flag) and "x" in flag)
+            for flag in seg[i + 1 : end]
+        )
+        if not execs and end < len(seg):
+            return [" ".join(seg[end:])]
+    return []
+
+
+def _script_payloads(seg: list[str]) -> list[str]:
+    """The command string `script` runs via `-c STR`, a short-flag bundle ending
+    in `c` (`-qc STR`), `--command STR`, or `--command=STR`.
+    """
+    out: list[str] = []
+    for i, token in enumerate(seg):
+        if token.startswith("--command="):
+            out.append(token.split("=", 1)[1])
+            continue
+        takes_command = token == "--command" or (
+            _is_short_bundle(token) and token[-1] == "c"
+        )
+        if takes_command and i + 1 < len(seg):
+            out.append(seg[i + 1])
+    return out
 
 
 def argv_payloads(seg: list[str]) -> list[str]:
@@ -335,25 +395,11 @@ def argv_payloads(seg: list[str]) -> list[str]:
     """
     out: list[str] = []
     start = command_start(seg)
-    names = {base(token) for token in seg}
     if start < len(seg) and base(seg[start]) == "find":
-        i = 0
-        while i < len(seg):
-            if seg[i] in _FIND_EXEC_FLAGS:
-                i += 1
-                argv: list[str] = []
-                while i < len(seg) and seg[i] not in _EXEC_TERMINATORS:
-                    argv.append(seg[i])
-                    i += 1
-                if argv:
-                    out.append(" ".join(argv))
-            i += 1
-    for launcher, flags in _COMMAND_STRING_FLAGS.items():
-        if launcher not in names:
-            continue
-        for i, token in enumerate(seg):
-            if token in flags and i + 1 < len(seg):
-                out.append(seg[i + 1])
+        out.extend(_find_exec_payloads(seg))
+    out.extend(_watch_payloads(seg, start))
+    if "script" in {base(token) for token in seg}:
+        out.extend(_script_payloads(seg))
     return out
 
 
