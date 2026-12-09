@@ -6,7 +6,7 @@ Every hook installed by claude-defaults, what it does, and how to test it. The h
 
 Every command-type hook in `settings.json` is invoked through `run-hook.sh <name> [args]` rather than referencing the script directly (the one exception is `session-heal.sh`, wired directly -- see below). This wrapper plus a `doctor.sh` self-heal step make a missing directory or a renamed/removed hook a non-event instead of a `/bin/sh: ...: No such file or directory` failure.
 
-- **`run-hook.sh` (runtime, in every hook command).** Ensures `logs/` and `hooks/lib/` exist and resolves its own symlink back to the repo, so it can run the real script even when `~/.claude/hooks/<name>` is missing or dangling. It does **not** rewrite symlinks -- repairing the install is `doctor.sh`'s job, not the per-tool-call hot path. If the hook genuinely can't be found it warns on stderr and exits 0 (fails OPEN, so infrastructure breakage never blocks a tool call); a real hook's own exit code (including 2 to block) is propagated unchanged. When the skipped hook is a **security** hook (`safety-block.py`, `block-rm-rf.py`, `block-push-main.py`, `gate-public-review.sh`), or python3 is unavailable for a `.py` hook, the skip is also recorded to `logs/hook-errors.log` and warned loudly -- a never-ran guard must not be silent.
+- **`run-hook.sh` (runtime, in every hook command).** Resolves its own symlink back to the repo, so it can run the real script even when `~/.claude/hooks/<name>` is missing or dangling. It does **not** rewrite symlinks -- repairing the install is `doctor.sh`'s job, not the per-tool-call hot path. If the hook genuinely can't be found it warns on stderr and exits 0 (fails OPEN, so infrastructure breakage never blocks a tool call); a real hook's own exit code (including 2 to block) is propagated unchanged. When the skipped hook is a **security** hook (`safety-block.py`, `block-rm-rf.py`, `block-push-main.py`, `block-research-env-clobber.py`, `gate-public-review.sh`), or python3 is unavailable for a `.py` hook, the skip is warned loudly and is recorded by fixed category only if the private log destination can be verified -- a never-ran guard must not be silent.
 - **`session-heal.sh` (SessionStart).** Wired **directly** (not through `run-hook.sh`) so it can rebuild the wrapper's own symlink if that is what went missing. Runs `doctor.sh --quick`, appending output to `logs/session-heal.log` for a forensic trail, and never blocks startup.
 - **`scripts/doctor.sh` (manual or via SessionStart).** Prunes dangling symlinks under the managed `hooks/`, `hooks/lib/`, `commands/`, `agents/`, and `skills/` dirs (links to vanished repo targets only; foreign links are left alone), then re-links missing content. `--quick` stops there; the default also re-merges `settings.json` from the template (collapsing any duplicated hook groups and picking up renamed hooks). Idempotent. Run it after renaming or removing a hook.
 
@@ -20,6 +20,7 @@ Hook **content** can't be regenerated -- symlinks point into this repo, so if a 
 | `PostToolUse` | After a tool call returns | No (already ran) |
 | `UserPromptSubmit` | When user submits a prompt | Yes |
 | `Stop` | When Claude finishes responding | Yes (forces continue) |
+| `SubagentStop` | When a subagent finishes (sync or background) | Yes (forces continue) |
 | `SessionStart` | When a session begins/resumes | No |
 | `SessionEnd` | When a session ends | No |
 
@@ -39,7 +40,7 @@ Blocks any `rm -rf` (recursive+force) invocation -- broader than `safety-block.p
 
 ```bash
 echo '{"tool_input":{"command":"rm -rf /tmp"}}' | hooks/block-rm-rf.py
-# expect: exit 2 with "BLOCKED: Use trash instead of rm -rf"
+# expect: exit 2 with "BLOCKED: rm -rf is refused. ..."
 ```
 
 ### `block-push-main.py` (PreToolUse Bash, exit 2)
@@ -64,6 +65,15 @@ Tokenizes the command with the shared `cmdscan` parser and matches patterns agai
 
 **Test:** `bash tests/test-guard-hooks.sh`
 
+### `block-research-env-clobber.py` (PreToolUse Bash\|Write, exit 2)
+
+Blocks whole-file overwrites of the central research secrets file (`~/.config/research/.env`), which holds credentials shared across every `*-research` repo -- overwriting it with one repo's `.env` wipes every other repo's keys. Covers `cp`/`mv`/`install`/`rsync`/`ln` with the file *or its directory* as destination (including `-t`/`--target-directory`), truncating redirects (`>`, `>|`, `&>`), `tee`/`sponge` (without `-a`), `truncate`, `dd of=`, `curl -o`/`wget -O`, and the Write tool. Reads, appends (`>>`, `tee -a`), copies *from* the file, `.env.example`, and repo-local `.env` files stay allowed. Shares the `cmdscan` tokenizer (wrapped/unspaced/unbalanced-quote forms covered); path spellings are normalized before matching. **Test:**
+
+```bash
+echo '{"tool_name":"Bash","tool_input":{"command":"cp .env ~/.config/research/.env"}}' | hooks/block-research-env-clobber.py
+# expect: exit 2 with "refusing to overwrite ~/.config/research/.env"
+```
+
 ### `safety-warn.sh` (PreToolUse Edit\|Write, exit 0)
 
 Soft warning on sensitive paths. The advisory is emitted as JSON `additionalContext` on stdout (exit 0, non-blocking); the Edit/Write proceeds. Exit-0 **stderr** is written only to the debug log and is never shown to Claude, so warnings must use the JSON `additionalContext` channel.
@@ -85,6 +95,10 @@ Forces file-mutating subagents into their own git worktree so parallel sessions 
 - **Explicit opt-out.** A dispatch that already sets `isolation` (`worktree` or `remote`) is left untouched.
 - Fails open: if `jq` is missing or the payload is unparseable it emits nothing and the dispatch proceeds unchanged.
 
+### `enforce-session-worktree.sh start|end` (SessionStart / SessionEnd, exit 0)
+
+Peer-session worktree guard, complementing `force-worktree-isolation.sh`: that hook isolates file-mutating *subagents*; this one covers separately-launched peer `claude` sessions that would otherwise share one main checkout. On `start`, the first session in a repo's main working tree claims an owner marker (`~/.claude/state/worktree-owner-<repo>`); a later session starting in the same checkout while the marker is fresh (< 6h) gets JSON `additionalContext` telling it to work in its own git worktree. On `end`, markers owned by the session are released. Advisory only -- never blocks; a stale marker at worst tells a lone session to use a worktree it does not need. Sessions already in a linked worktree, or outside any git repo, are never touched. **Test:** `bash tests/test-convention-hooks.sh`.
+
 ### `warn-merge-after-pr.sh` (PreToolUse Bash, exit 0)
 
 Non-blocking advisory for the create/merge session-separation convention. On `gh
@@ -104,18 +118,22 @@ per-session markers (`review-standard-<sid>`, `review-adversarial-<sid>`) writte
 - **Visibility.** Repo is resolved from an explicit `--repo`/`-R` flag, else the cwd remote; `gh repo view --json visibility` is consulted once per repo per session and cached at `repovis-<sid>-<repo>` (1-day backstop sweep). `PRIVATE`/`INTERNAL` repos are exempt. If visibility can't be confirmed the write is **gated** (fail closed) -- the write needs the same network, so an offline session was going to fail anyway.
 - A blocking message names the missing review(s) and how to satisfy them. Listed in `run-hook.sh`'s `SECURITY_HOOKS`, so a missing gate is logged loudly instead of failing open. **Test:** `bash tests/test-public-review-gate.sh`.
 
-### `mark-review.sh` (PostToolUse Task, exit 0)
+### `mark-review.sh` (SubagentStop, exit 0)
 
 Records that a review ran by writing a per-session marker when a review **subagent
 completes** -- so satisfying `gate-public-review.sh` requires actually dispatching the
-agent, not a bare `touch`. Maps `subagent_type` (plugin namespace stripped, case-insensitive) to a category:
+agent, not a bare `touch`. Wired on `SubagentStop`, which fires at completion for both
+synchronous and background (Agent tool) subagents and carries the type in `agent_type`;
+the old PostToolUse(`Task`) wiring fired at spawn time for background agents and never
+recorded their reviews (#162). Maps `agent_type` (plugin namespace stripped,
+case-insensitive) to a category:
 
 - **standard** -- `code-reviewer`
 - **adversarial** -- `silent-failure-hunter`, `red-team-reviewer`, a security/`security-review` agent, or any subagent whose name reads as security / red-team / adversarial
 
 Running `/pr-review:review-pr` dispatches `code-reviewer` (standard) and
 `silent-failure-hunter` (adversarial), so it satisfies both. Non-review subagents and
-non-`Task` tools write nothing. **Test:** `bash tests/test-public-review-gate.sh`.
+other hook events write nothing. **Test:** `bash tests/test-public-review-gate.sh`.
 
 ### `stop-check-clean-repo.sh` (Stop, command, exit 2 once)
 
@@ -125,13 +143,14 @@ shows a mutating tool (Edit/Write/MultiEdit/NotebookEdit). Loop-safe via a
 per-session marker `~/.claude/state/clean-nudged-<session_id>` (fires at most
 once; no dependency on `stop_hook_active`). **Test:** `bash tests/test-convention-hooks.sh`.
 
-### `log-tool-calls.sh pre|post` (PreToolUse `*` and PostToolUse `*`)
+### `log-tool-metadata.py` (PostToolUse `*`, opt-in)
 
-Append a JSONL row per tool call to `~/.claude/logs/tool-calls-YYYY-MM-DD.jsonl`. See `docs/LOGGING.md` for schema, query examples, and rotation policy.
-
-### `log-rotate.sh` (SessionEnd)
-
-Gzip-rotate today's log if it exceeds `CLAUDE_LOG_ROTATE_BYTES` (default 100 MB), prune logs older than `CLAUDE_LOG_RETAIN_DAYS` days (default 365).
+Normally the hook executes no logger. Set `CLAUDE_DEFAULTS_TOOL_LOG=metadata` to
+record fixed completion categories in a separate private directory. See
+[the logging guide](LOGGING.md) for its schema, retention, and migration.
+The legacy payload logger and log rotation scripts are not active defaults.
+A skipped security hook still reports on stderr; it records a local durable
+diagnostic only when the private log destination can be verified.
 
 ### `cleanup-session-markers.sh` (SessionEnd)
 

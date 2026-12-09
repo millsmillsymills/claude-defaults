@@ -71,6 +71,11 @@ echo "  target: $CLAUDE_DIR"
 [ "$DRY_RUN" = "1" ] && echo "  mode: DRY RUN"
 echo ""
 
+# Check the log directory before any repair can write under an unsafe parent.
+if [ "$DRY_RUN" != "1" ]; then
+  bash "${REPO_DIR}/scripts/install.sh" logs-dir || exit 1
+fi
+
 echo "--- prune dangling symlinks ---"
 prune_dangling
 
@@ -87,7 +92,7 @@ echo "--- heal content (via install.sh) ---"
 rc=0
 link_argv=()
 [ "$DRY_RUN" = "1" ] && link_argv+=(--dry-run)
-link_argv+=(--force hooks commands agents skills statusline claude-md logs-dir)
+link_argv+=(--force hooks commands agents skills statusline claude-md)
 bash "${REPO_DIR}/scripts/install.sh" "${link_argv[@]}" || rc=1
 
 # Re-merge settings WITHOUT --force so an unchanged merge is a true no-op:

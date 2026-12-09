@@ -29,13 +29,18 @@ Review a GitHub pull request with parallel agents, fix findings, and push.
      agents -- comments, tests, error handling, type design, code quality, simplification
    - **Architecture review**: Evaluate system design, module boundaries, dependency direction
    - **Security review**: Check for injection, auth bypass, secret leaks, OWASP top 10
-   - **Voice review** (required whenever the PR touches copy): if the diff adds or edits
-     prose -- user-facing copy, docs, markdown, data-file strings, README/CHANGELOG --
-     run `/writing-voice-review` over the added prose, the PR body, and the branch
-     commit messages. PR/issue bodies and commit messages are always in scope of the
-     standard; published copy that follows an established product voice (e.g. a site's
-     deliberate em-dash style) is judged against that voice -- report the conflict
-     rather than mechanically rewriting.
+   - **Voice review** (public repositories, and final bug bounty report drafts in
+     research repositories): a repository is public when
+     `gh repo view --json visibility` reports `PUBLIC`; `PRIVATE` and `INTERNAL` both
+     count as private, and a failed lookup counts as public. In a public repository,
+     always run `/writing-voice-review` over the PR body and the branch commit
+     messages, and if the diff adds or edits prose -- user-facing copy, docs, markdown,
+     data-file strings, README/CHANGELOG -- also over the added prose. Published
+     copy that follows an established product voice (e.g. a site's deliberate em-dash
+     style) is judged against that voice -- report the conflict rather than
+     mechanically rewriting. For a final bug bounty report draft in a research
+     repository, run it over the draft only. Skip this agent for any other change in a
+     private repository.
 
 4. **Collect and deduplicate findings**
 
