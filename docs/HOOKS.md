@@ -178,12 +178,14 @@ To change the prompt, also add the old handler to `scripts/managed-hook-migratio
 
 ### `stop-guard.sh` (Stop, command, exit 0)
 
-Bounds the other Stop hooks. It returns `{"continue": false, "stopReason": ...}`, which ends the turn even when a sibling Stop hook blocks, in two cases:
+Bounds the other Stop hooks. It returns `{"continue": false, "stopReason": ...}`, which ends the turn even when a sibling Stop hook blocks (checked against the CLI: a sibling hook's exit 2 ran once and the turn ended). The sibling hooks still run, including both fast-model calls; only their result is overridden. Two cases:
 
-- **Re-prompt cap.** The Stop hooks have re-prompted Claude 4 times in a row. The count lives in `~/.claude/state/stop-reprompts-<session_id>`: a stop with `stop_hook_active: false` resets it to 0, and each stop with `stop_hook_active: true` adds 1.
-- **Waiting on a background agent.** `background_tasks` lists a `subagent` or `workflow` that is not `completed`, `failed`, `killed`, `stopped`, or `cancelled`. The agent's completion notification wakes Claude, and the checks run again at that stop. Background shell and monitor tasks do not count.
+- **Re-prompt cap.** The Stop hooks have re-prompted Claude 4 times in a row. The count lives in `~/.claude/state/stop-reprompts-<session_id>`: a stop with `stop_hook_active: false` resets it to 0, and each stop with `stop_hook_active: true` adds 1, whether or not Claude called tools in between.
+- **Waiting on a background agent.** `background_tasks` lists a `subagent` or `workflow` whose status is `running` or `pending` (any case). The response that ends that turn is not checked; the agent's completion notification wakes Claude, and the checks run on the response at the next stop. Background shell and monitor tasks, and unknown statuses, do not count. `stop-check-clean-repo.sh` applies the same test and holds its once-per-session nudge until no agent is running.
 
-To change the cap, edit `MAX_REPROMPTS`. **Test:** `bash tests/test-convention-hooks.sh`.
+This hook is the only bound on how many times the Stop hooks re-prompt, so it fails closed: unparseable input, or a counter it cannot write during a re-prompt, ends the turn. `settings.json` also sets `CLAUDE_CODE_STOP_HOOK_BLOCK_CAP=4` as a backstop for when the hook does not run at all. Claude Code's built-in cap (default 8) resets every time Claude calls a tool, so it does not bound re-prompts where Claude does some work between stops.
+
+To change the cap, edit `MAX_REPROMPTS` and the env value together. **Test:** `bash tests/test-convention-hooks.sh`.
 
 ### Prompt hook privacy
 

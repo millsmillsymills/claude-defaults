@@ -13,6 +13,14 @@ cwd=$(printf '%s' "$input" | jq -r '.cwd // ""' 2>/dev/null || echo "")
 sid=$(printf '%s' "$input" | jq -r '.session_id // ""' 2>/dev/null || echo "")
 transcript=$(printf '%s' "$input" | jq -r '.transcript_path // ""' 2>/dev/null || echo "")
 [ -n "$cwd" ] || exit 0
+# While a background subagent or workflow runs, stop-guard.sh ends the turn over
+# this hook's block; nudging now would spend the once-per-session marker on a
+# message Claude never receives.
+agents=$(printf '%s' "$input" | jq -r '[ (.background_tasks // [])[]
+    | select(.type == "subagent" or .type == "workflow")
+    | (.status // "" | ascii_downcase) as $s
+    | select($s == "running" or $s == "pending") ] | length' 2>/dev/null || echo 0)
+[ "${agents:-0}" = 0 ] || exit 0
 [ -n "$sid" ] || sid="unknown"
 # session_id is untrusted input; sanitize before it reaches a filesystem path
 # (mirrors _sanitize in hooks/lib/log_tool_call.py).

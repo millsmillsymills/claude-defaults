@@ -105,6 +105,14 @@ tr_edit="$(mk_transcript Edit)"
 [ "$(run_b "$repo" B1 "$tr_edit")" = 2 ] || fail_msg "B: dirty+Edit should nudge (exit 2)"
 [ "$(run_b "$repo" B1 "$tr_edit")" = 0 ] || fail_msg "B: second call same session should allow stop (exit 0)"
 
+# dirty+Edit while a background agent runs -> no nudge and the marker is not spent.
+jq -nc --arg c "$repo" --arg t "$tr_edit" \
+  '{cwd:$c,session_id:"B5",transcript_path:$t,hook_event_name:"Stop",
+    background_tasks:[{id:"a",type:"subagent",status:"running"}]}' |
+  HOME="$TMPHOME" bash "$B" >/dev/null 2>&1 || fail_msg "B: running agent should defer the nudge"
+[ ! -e "$TMPHOME/.claude/state/clean-nudged-B5" ] || fail_msg "B: deferred nudge spent its marker"
+[ "$(run_b "$repo" B5 "$tr_edit")" = 2 ] || fail_msg "B: nudge did not fire after the agent finished"
+
 # clean tree -> no nudge.
 git -C "$repo" commit -qam two
 [ "$(run_b "$repo" B2 "$tr_edit")" = 0 ] || fail_msg "B: clean tree should not nudge"
@@ -237,6 +245,29 @@ jq -nc '{session_id:"F3",hook_event_name:"Stop",stop_hook_active:true}' |
   HOME="$TMPHOME" bash "$F" >"$_f_out" 2>/dev/null || fail_msg "F: corrupt counter exited non-zero"
 f_stops && fail_msg "F: corrupt counter should restart the count"
 [ "$(cat "$TMPHOME/.claude/state/stop-reprompts-F3")" = 1 ] || fail_msg "F: corrupt counter not reset to 1"
+
+# Only known running states defer; an unknown or capitalized terminal status runs the checks.
+run_f F4 false '[{"id":"a","type":"subagent","status":"Running"}]'
+f_stops || fail_msg "F: capitalized Running subagent did not end the turn"
+run_f F4 false '[{"id":"a","type":"subagent","status":"Completed"}]'
+f_stops && fail_msg "F: capitalized Completed subagent should not end the turn"
+run_f F4 false '[{"id":"a","type":"subagent","status":"some_new_state"}]'
+f_stops && fail_msg "F: unknown status should not end the turn"
+
+# Unparseable input ends the turn instead of leaving the loop unbounded.
+printf 'not json' | HOME="$TMPHOME" bash "$F" >"$_f_out" 2>/dev/null
+f_stops || fail_msg "F: unparseable input did not end the turn"
+
+# An unwritable counter ends a re-prompted turn but not a fresh stop.
+long_sid=$(printf 'x%.0s' $(seq 1 300))
+run_f "$long_sid" false '[]'
+f_stops && fail_msg "F: unwritable counter on a fresh stop should not end the turn"
+run_f "$long_sid" true '[]'
+f_stops || fail_msg "F: unwritable counter on a re-prompt did not end the turn"
+
+# Path characters in session_id stay inside the state dir.
+run_f '../evil' false '[]'
+[ -f "$TMPHOME/.claude/state/stop-reprompts-___evil" ] || fail_msg "F: did not sanitize sid into state dir"
 
 echo "convention-hooks: checks ran"
 [ "$fail" -eq 0 ] || {

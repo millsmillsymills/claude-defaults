@@ -5,35 +5,42 @@
 # notification wakes Claude and the checks run again at the next stop.
 # Output is {"continue": false}, which Claude Code applies even when a sibling
 # hook blocks. Exit 0 always. See docs/HOOKS.md.
+#
+# This hook is the only bound on Stop-hook loops, so anything that stops it from
+# counting (unparseable input, an unwritable counter) ends the turn rather than
+# letting the re-prompts run unbounded.
 set -uo pipefail
 
 MAX_REPROMPTS=4
 
+stop_turn() {
+  printf '{"continue":false,"stopReason":"%s"}\n' "$1"
+  exit 0
+}
+
 input=$(cat)
-sid=$(printf '%s' "$input" | jq -r '.session_id // ""' 2>/dev/null || echo "")
-active=$(printf '%s' "$input" | jq -r '.stop_hook_active // false' 2>/dev/null || echo "false")
-# Terminal status names are not enumerated in the hook docs; treat anything not
-# known-finished as still running.
-waiting=$(printf '%s' "$input" | jq -r '
-    [ (.background_tasks // [])[]
-      | select(.type == "subagent" or .type == "workflow")
-      | select((.status // "") | IN("completed", "failed", "killed", "stopped", "cancelled") | not)
-    ] | length' 2>/dev/null || echo 0)
+# One jq call; a parse failure or missing jq leaves fields empty.
+fields=$(printf '%s' "$input" | jq -r '
+    [ (.session_id // "" | tostring | gsub("[^A-Za-z0-9_-]"; "_")),
+      (.stop_hook_active // false | tostring),
+      ([ (.background_tasks // [])[]
+         | select(.type == "subagent" or .type == "workflow")
+         | (.status // "" | ascii_downcase) as $s
+         | select($s == "running" or $s == "pending")
+       ] | length | tostring)
+    ] | join("\u001f")' 2>/dev/null)
+[ -n "$fields" ] || stop_turn "stop-guard.sh could not read the Stop hook input; ending the turn."
+IFS=$'\x1f' read -r sid active waiting <<<"$fields"
+
+# session_id is untrusted input; the jq gsub above sanitizes it before it
+# reaches a filesystem path (mirrors _sanitize in hooks/lib/log_tool_call.py).
 [ -n "$sid" ] || sid="unknown"
-# session_id is untrusted input; sanitize before it reaches a filesystem path
-# (mirrors _sanitize in hooks/lib/log_tool_call.py).
-sid="${sid//[^A-Za-z0-9_-]/_}"
 
 state_dir="${HOME}/.claude/state"
 mkdir -p "$state_dir" 2>/dev/null || true
 # Backstop sweep for sessions that died without SessionEnd.
 find "$state_dir" -name 'stop-reprompts-*' -type f -mtime +7 -delete 2>/dev/null || true
 counter="${state_dir}/stop-reprompts-${sid}"
-
-stop_turn() {
-  jq -cn --arg r "$1" '{continue: false, stopReason: $r}'
-  exit 0
-}
 
 if [ "$active" != "true" ]; then
   count=0
@@ -42,9 +49,11 @@ else
   case "$count" in '' | *[!0-9]*) count=0 ;; esac
   count=$((count + 1))
 fi
-printf '%s\n' "$count" >"$counter" 2>/dev/null || true
+if ! { printf '%s\n' "$count" >"$counter"; } 2>/dev/null && [ "$active" = "true" ]; then
+  stop_turn "stop-guard.sh could not record the re-prompt count; ending the turn."
+fi
 
-if [ "${waiting:-0}" -gt 0 ] 2>/dev/null; then
+if [ "$waiting" -gt 0 ]; then
   stop_turn "Stop checks deferred: waiting on a background agent."
 fi
 if [ "$count" -ge "$MAX_REPROMPTS" ]; then
