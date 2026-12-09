@@ -40,10 +40,20 @@ _SHELL_WRAPPERS = {"bash", "sh", "zsh", "dash", "ksh"}
 # `> /var/log/x` from being mistaken for a command operand.
 _REDIRECTS = {">", ">>", "<", "<<", "<<<", "&>", ">&", "1>", "1>>", "2>", "2>>"}
 _MAX_DEPTH = 5
-_RE_BACKTICK = re.compile(r"`([^`]*)`")
-# Words with no shell-active characters: bare words, or double-quoted text
-# without `$`, backticks or backslashes. Anything else rules out the shape.
-_SIMPLE_WORDS = r'(?:[\w./:=@%+,-]+|"[\w ./:=@%+,#?-]*"|[ \t]+)*'
+# Words with no shell-active characters: bare words, double-quoted text without
+# `$`, backticks or backslashes, or single-quoted text. Each alternative starts
+# with a distinct character and ends at the shell's own word boundary, so a
+# full match is the shell's own reading of the quotes. Anything else rules out
+# the shape. Bare characters are matched one at a time so that each character
+# has exactly one way to match; `[\w...]+` inside `*` backtracks exponentially.
+_SIMPLE_UNIT = r"""[\w./:=@%+,-]|"[^"$`\\]*"|'[^']*'|[ \t]"""
+_SIMPLE_WORDS = r"(?:" + _SIMPLE_UNIT + r")*"
+# Simple words joined by list operators. Quotes are read exactly here, so a
+# backtick inside single quotes is known to be literal.
+_RE_SIMPLE_LIST = re.compile(r"(?:" + _SIMPLE_UNIT + r"|&&|\|\||;)*")
+# `git add` with simple words may precede the text subcommand: it stores files,
+# never the message, and names a built-in so no alias or global option applies.
+_GIT_ADD_PREFIX = r"(?:[ \t]*git[ \t]+add[ \t]" + _SIMPLE_WORDS + r"&&)?"
 # Built-in subcommands that only store the text. Naming them right after
 # git/gh rules out global options (`-c alias.x=!sh`) and aliases, since git and
 # gh refuse aliases that shadow a built-in command.
@@ -54,7 +64,8 @@ _TEXT_SUBCOMMANDS = (
     r"|release[ \t]+(?:create|edit)))"
 )
 _RE_LITERAL_HEREDOC_CMD = re.compile(
-    r"[ \t]*"
+    _GIT_ADD_PREFIX
+    + r"[ \t]*"
     + _TEXT_SUBCOMMANDS
     + r"[ \t]"
     + _SIMPLE_WORDS
@@ -331,13 +342,18 @@ def substitution_payloads(token: str):
 
 
 def backtick_payloads(cmd: str) -> list[str]:
-    """The bodies of backtick substitutions in the raw command string.
+    """Every span between two backticks in the raw command string.
 
     Read before tokenizing because shlex splits an unquoted body at its spaces.
-    Single-quoted backticks are literal in the shell but scanned anyway
-    (over-blocking, never under).
+    Pairing backticks would need the shell's quote state, and one quoted or
+    escaped backtick shifts every pair after it, so every span between
+    consecutive backticks is returned: each real body is one of them. The
+    exception is a command of simple words, where quotes are read exactly and
+    every backtick sits inside single quotes, so none of them runs.
     """
-    return [body for body in _RE_BACKTICK.findall(cmd) if body.strip()]
+    if _RE_SIMPLE_LIST.fullmatch(cmd):
+        return []
+    return [body for body in cmd.split("`")[1:-1] if body.strip()]
 
 
 def strip_literal_heredocs(cmd: str) -> str:
@@ -348,8 +364,9 @@ def strip_literal_heredocs(cmd: str) -> str:
     body is text, so scanning its lines as commands blocks any message that
     merely mentions a dangerous command. Only that exact shape qualifies: the
     whole command is one built-in text-storing subcommand (`git commit`,
-    `gh pr create`, ...) with no global options, its other words carry no shell
-    syntax at all, the substitution is nothing but `cat` with the heredoc, and
+    `gh pr create`, ...), optionally after `git add ... &&`, with no global
+    options, its other words carry no shell syntax beyond plain quoting, the
+    substitution is nothing but `cat` with the heredoc, and
     no body line could end the heredoc early. Anything else -- a separator, a
     pipe or redirect, `eval`/`bash -c`, a second heredoc -- is scanned in full.
     """

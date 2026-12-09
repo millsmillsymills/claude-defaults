@@ -35,7 +35,12 @@ check(list(c.substitution_payloads("a$(b c)d")) == ["b c)d"], "substitution keep
 check(list(c.substitution_payloads("$(a $(b))")) == ["a $(b))"], "substitution nested")
 check(list(c.substitution_payloads("$(a")) == ["a"], "substitution unterminated")
 check(list(c.substitution_payloads("plain")) == [], "substitution none")
-check(c.backtick_payloads("echo `ls x` y `pwd`") == ["ls x", "pwd"], "backtick spans in raw string")
+check(c.backtick_payloads("echo `ls x` y `pwd`") == ["ls x", " y ", "pwd"], "every span between backticks")
+check("ls x" in c.backtick_payloads("echo '`' `ls x`"), "single-quoted backtick does not shift pairing")
+check("ls x" in c.backtick_payloads('echo "a\\`b" `ls x`'), "escaped backtick does not shift pairing")
+check(c.backtick_payloads("git commit -m 'a `ls x` b'") == [], "single-quoted backticks in simple words are literal")
+check(c.backtick_payloads("git add -A && git commit -m 'a `ls x`'") == [], "single-quoted backticks after &&")
+check(c.backtick_payloads("git commit -m 'a `b`' `ls x`") != [], "unquoted backticks after a quoted span")
 check(c.backtick_payloads("echo `` x") == [], "empty backticks")
 body = "git commit -m \"$(cat <<'EOF'\nquote ls x here\nEOF\n)\""
 check("quote" not in c.strip_literal_heredocs(body), "git heredoc body dropped")
@@ -51,6 +56,18 @@ for keep in [
     "git x \"$(cat <<'EOF'\nls x\nEOF\n)\"",
     "git -c \"alias.x=sh -c\" x \"$(cat <<'EOF'\nls x\nEOF\n)\"",
     "git -c alias.x=sh commit \"$(cat <<'EOF'\nls x\nEOF\n)\"",
+]:
+    check(c.strip_literal_heredocs(keep) == keep, f"heredoc kept: {keep!r}")
+for strip in [
+    "git add -A && git commit -m \"$(cat <<'EOF'\nls x\nEOF\n)\"",
+    "gh pr create --title \"fix(x): y\" --body \"$(cat <<'EOF'\nls x\nEOF\n)\"",
+    "gh pr create --title 'it is' --body \"$(cat <<'EOF'\nls x\nEOF\n)\"",
+]:
+    check("ls x" not in c.strip_literal_heredocs(strip), f"heredoc dropped: {strip!r}")
+for keep in [
+    "git add \"$(ls y)\" && git commit -m \"$(cat <<'EOF'\nls x\nEOF\n)\"",
+    "git add -A; ls y && git commit -m \"$(cat <<'EOF'\nls x\nEOF\n)\"",
+    "gh pr create --title \"a\\\"b\" --body \"$(cat <<'EOF'\nls x\nEOF\n)\"",
 ]:
     check(c.strip_literal_heredocs(keep) == keep, f"heredoc kept: {keep!r}")
 segs = list(c.iter_segments('echo "$(ls x)"'))
