@@ -254,9 +254,19 @@ f_stops && fail_msg "F: capitalized Completed subagent should not end the turn"
 run_f F4 false '[{"id":"a","type":"subagent","status":"some_new_state"}]'
 f_stops && fail_msg "F: unknown status should not end the turn"
 
-# Unparseable input ends the turn instead of leaving the loop unbounded.
+# An unexpected background_tasks shape counts as no agents; it does not end the turn.
+run_f F5 false '[{"id":"a","type":"subagent","status":3}]'
+f_stops && fail_msg "F: numeric status should not end the turn"
+run_f F5 false '{"a":{"type":"subagent","status":"running"}}'
+f_stops && fail_msg "F: object-shaped background_tasks should not end the turn"
+run_f F5 false '["a",7,null,{"id":"a","type":"subagent","status":"running"}]'
+f_stops || fail_msg "F: running subagent beside non-object entries did not end the turn"
+
+# Unparseable or non-object input ends the turn instead of leaving the loop unbounded.
 printf 'not json' | HOME="$TMPHOME" bash "$F" >"$_f_out" 2>/dev/null
 f_stops || fail_msg "F: unparseable input did not end the turn"
+printf '[]' | HOME="$TMPHOME" bash "$F" >"$_f_out" 2>/dev/null
+f_stops || fail_msg "F: non-object input did not end the turn"
 
 # An unwritable counter ends a re-prompted turn but not a fresh stop.
 long_sid=$(printf 'x%.0s' $(seq 1 300))
@@ -268,6 +278,16 @@ f_stops || fail_msg "F: unwritable counter on a re-prompt did not end the turn"
 # Path characters in session_id stay inside the state dir.
 run_f '../evil' false '[]'
 [ -f "$TMPHOME/.claude/state/stop-reprompts-___evil" ] || fail_msg "F: did not sanitize sid into state dir"
+
+# settings.json wires stop-guard.sh into Stop, and Stop[0].hooks[1] is the
+# link-check prompt that docs/HOOKS.md names by index.
+jq -e '[.hooks.Stop[].hooks[] | select(.type == "command")
+        | .command | test("[ /]stop-guard\\.sh$")] | any' settings.json >/dev/null ||
+  fail_msg "F: settings.json hooks.Stop does not run stop-guard.sh"
+jq -e '.hooks.Stop[0].hooks[1] | .type == "prompt"
+       and (.prompt | contains("links the GitHub, Linear, and Notion items"))' \
+  settings.json >/dev/null ||
+  fail_msg "F: settings.json hooks.Stop[0].hooks[1] is not the link-check prompt"
 
 echo "convention-hooks: checks ran"
 [ "$fail" -eq 0 ] || {

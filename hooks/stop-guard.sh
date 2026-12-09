@@ -7,8 +7,9 @@
 # hook blocks. Exit 0 always. See docs/HOOKS.md.
 #
 # This hook is the only bound on Stop-hook loops, so anything that stops it from
-# counting (unparseable input, an unwritable counter) ends the turn rather than
-# letting the re-prompts run unbounded.
+# counting (input it cannot read session_id or stop_hook_active from, an
+# unwritable counter) ends the turn rather than letting the re-prompts run
+# unbounded.
 set -uo pipefail
 
 MAX_REPROMPTS=4
@@ -19,13 +20,16 @@ stop_turn() {
 }
 
 input=$(cat)
-# One jq call; a parse failure or missing jq leaves fields empty.
+# One jq call; a parse failure, non-object input, or missing jq leaves fields
+# empty. The agent count skips anything not shaped as expected, so a change in
+# the background_tasks schema counts as no agents instead of ending every turn.
 fields=$(printf '%s' "$input" | jq -r '
     [ (.session_id // "" | tostring | gsub("[^A-Za-z0-9_-]"; "_")),
       (.stop_hook_active // false | tostring),
-      ([ (.background_tasks // [])[]
+      ([ (.background_tasks | arrays // [])[]
+         | objects
          | select(.type == "subagent" or .type == "workflow")
-         | (.status // "" | ascii_downcase) as $s
+         | (.status | strings // "" | ascii_downcase) as $s
          | select($s == "running" or $s == "pending")
        ] | length | tostring)
     ] | join("\u001f")' 2>/dev/null)
