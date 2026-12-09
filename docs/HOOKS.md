@@ -49,7 +49,7 @@ Blocks `git push <remote> main`/`master` -- any explicit refspec whose destinati
 
 ### `safety-block.py` (PreToolUse Bash, exit 2)
 
-Tokenizes the command with the shared `cmdscan` parser and matches patterns against the segments, so a payload hidden inside `bash -c '...'`, `sh -c '...'`, or `eval '...'`, and commands after unspaced separators (`true;mkfs ...`), are unwrapped and checked too. Hard-blocks these destructive patterns:
+Tokenizes the command with the shared `cmdscan` parser and matches patterns against the segments, so a payload hidden inside `bash -c '...'`, `sh -c '...'`, or `eval '...'`, and commands after unspaced separators (`true;mkfs ...`), are unwrapped and checked too, as are the bodies of `$(...)`, backtick, `<(...)` and `>(...)` substitutions. One exact shape is treated as text: a single built-in text-storing subcommand (`git commit`/`tag`/`notes`, `gh pr`/`issue`/`release` create or edit, and `gh pr review`/`comment`, `gh issue comment`), optionally after `git add ... &&`, with no global options and no shell syntax in its words beyond plain quoting, with one `"$(cat <<'X'` ... `X` `)"` argument (the usual commit message or PR body). Any other heredoc, or that shape combined with anything else, is scanned in full. Backticks inside single quotes are left alone only when the whole command is plain words, quotes and `&&`/`||`/`;`; otherwise every span between two backticks is scanned. Hard-blocks these destructive patterns:
 
 | Category | Pattern |
 |---|---|

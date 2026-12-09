@@ -119,6 +119,76 @@ expect_allow "$PUSH" $'echo x\ngit push origin feature' "push feature after newl
 expect_block "$PUSH" "watch -n 5 'git push origin main'" "push main inside quoted watch"
 expect_allow "$PUSH" "watch -n 5 'git status'" "quoted watch git status ok"
 
+# Substitutions: the body of $(...), backticks, <(...) and >(...) runs as a command.
+expect_block "$RMRF" 'cat <(rm -rf ./build)' "rm-rf in process substitution"
+expect_block "$RMRF" 'tee >(rm -rf ./build)' "rm-rf in output process substitution"
+# shellcheck disable=SC2016 # the hook must see the unexpanded substitution
+expect_block "$RMRF" 'echo "$(rm -rf ./build)"' "rm-rf in quoted command substitution"
+# shellcheck disable=SC2016 # the hook must see the unexpanded substitution
+expect_block "$RMRF" 'echo "`rm -rf ./build`"' "rm-rf in quoted backticks"
+# shellcheck disable=SC2016 # the hook must see the unexpanded substitution
+expect_block "$PUSH" 'echo "$(git push origin main)"' "push main in quoted command substitution"
+expect_block "$PUSH" 'cat <(git push origin main)' "push main in process substitution"
+# shellcheck disable=SC2016 # the hook must see the unexpanded substitution
+expect_block "$RMRF" "echo \"\$(echo ')' ; rm -rf ./build)\"" "rm-rf after a quoted ) in a substitution"
+# shellcheck disable=SC2016 # the hook must see the unexpanded substitution
+expect_block "$RMRF" 'echo "$(case x in x) rm -rf ./build;; esac)"' "rm-rf in a case arm in a substitution"
+# shellcheck disable=SC2016 # the hook must see the unexpanded substitution
+expect_block "$RMRF" 'echo `rm -rf ./build`' "rm-rf in unquoted backticks"
+# shellcheck disable=SC2016 # the hook must see the unexpanded substitution
+expect_block "$PUSH" "echo \"\$(echo ')' ; git push origin main)\"" "push main after a quoted ) in a substitution"
+# A literal heredoc message or PR body that only mentions a command stays allowed.
+expect_allow "$RMRF" $'git commit -m "$(cat <<\'EOF\'\nDocument why rm -rf ./build is blocked.\nEOF\n)"' "rm-rf mentioned in a heredoc commit message"
+expect_allow "$RMRF" $'gh pr create --title t --body "$(cat <<\'EOF\'\nThe hook doesn\'t miss `rm -rf ./build` any more.\nEOF\n)"' "rm-rf code span in a heredoc PR body"
+expect_allow "$PUSH" $'gh pr create --title t --body "$(cat <<\'EOF\'\ngit push origin main\nEOF\n)"' "push main line in a heredoc PR body"
+expect_block "$RMRF" $'bash -c "$(cat <<\'EOF\'\nrm -rf ./build\nEOF\n)"' "rm-rf in a heredoc run by bash -c"
+expect_block "$RMRF" $'git commit -m "$(cat <<\'EOF\' | sh\nrm -rf ./build\nEOF\n)"' "rm-rf in a heredoc piped to sh"
+# Only the exact single-command shape is treated as text; anything that runs the body is scanned.
+expect_block "$RMRF" $'git status; eval "$(cat <<\'EOF\'\nrm -rf ./build\nEOF\n)"' "rm-rf in a heredoc passed to eval after git"
+expect_block "$PUSH" $'git status; eval "$(cat <<\'EOF\'\ngit push origin main\nEOF\n)"' "push main in a heredoc passed to eval after git"
+expect_block "$RMRF" $'git status && bash -c "$(cat <<\'EOF\'\nrm -rf ./build\nEOF\n)"' "rm-rf in a heredoc run by bash -c after git"
+expect_block "$RMRF" $'git status\ncat <<\'EOF\' > >(sh)\nrm -rf ./build\nEOF' "rm-rf in a heredoc redirected to a shell"
+expect_block "$RMRF" $'git status; cat <<\'EOF\' \\\n| sh\nrm -rf ./build\nEOF' "rm-rf in a heredoc piped on a continuation line"
+expect_block "$RMRF" $'git status; cat <<\'EOF\' > /tmp/x; sh /tmp/x\nrm -rf ./build\nEOF' "rm-rf in a heredoc written then run"
+expect_block "$RMRF" $'git status; source <(cat <<\'EOF\'\nrm -rf ./build\nEOF\n)' "rm-rf in a heredoc sourced after git"
+expect_block "$RMRF" $'git commit -m "$(cat <<\'EOF\'\nmsg\nEOF\nrm -rf ./build\nEOF\n)"' "rm-rf after an early heredoc terminator"
+expect_block "$RMRF" $'git commit -m "$(cat <<-\'EOF\'\nrm -rf ./build\nEOF\n)"' "rm-rf in a <<- heredoc"
+expect_block "$RMRF" $'git -c "alias.x=sh -c" x "$(cat <<\'EOF\'\nrm -rf ./build\nEOF\n)"' "rm-rf in a heredoc passed through a git -c alias"
+expect_block "$RMRF" $'git x "$(cat <<\'EOF\'\nrm -rf ./build\nEOF\n)"' "rm-rf in a heredoc passed to a git alias"
+expect_block "$RMRF" $'gh x "$(cat <<\'EOF\'\nrm -rf ./build\nEOF\n)"' "rm-rf in a heredoc passed to a gh alias"
+expect_block "$RMRF" $'git -C . commit -m "$(cat <<\'EOF\'\nrm -rf ./build\nEOF\n)"' "rm-rf in a heredoc after a git global option"
+expect_allow "$RMRF" $'gh pr create --title t --body "$(cat <<\'EOF\'\nrm -rf ./build\nEOF\n)"' "rm-rf mentioned in a heredoc PR body"
+expect_allow "$RMRF" $'git commit -q -m "$(cat <<\'EOF\'\nWhy rm -rf ./build is blocked.\nEOF\n)"' "rm-rf mentioned in a heredoc commit with flags"
+expect_block "$RMRF" $'git commit -m "$(cat <<\'EOF\'\nmsg\nEOF\n)" && rm -rf ./build' "rm-rf after a heredoc commit"
+# A literal or escaped backtick must not shift which backticks pair up.
+# shellcheck disable=SC2016 # the hook must see the unexpanded substitution
+expect_block "$RMRF" 'echo '"'"'`'"'"' `rm -rf ./build`' "rm-rf in backticks after a single-quoted backtick"
+# shellcheck disable=SC2016 # the hook must see the unexpanded substitution
+expect_block "$RMRF" 'echo "a\`b" `rm -rf ./build`' "rm-rf in backticks after an escaped backtick"
+# shellcheck disable=SC2016 # the hook must see the unexpanded substitution
+expect_block "$RMRF" 'echo '"'"'`'"'"' "`rm -rf ./build`"' "rm-rf in quoted backticks after a single-quoted backtick"
+# shellcheck disable=SC2016 # the hook must see the unexpanded substitution
+expect_block "$PUSH" 'echo '"'"'`'"'"' `git push origin main`' "push main in backticks after a single-quoted backtick"
+# shellcheck disable=SC2016 # the hook must see the unexpanded substitution
+expect_block "$RMRF" 'git commit -m '"'"'a `b`'"'"' `rm -rf ./build`' "rm-rf in backticks after a single-quoted code span"
+expect_block "$RMRF" $'git commit -m x #\'\n`rm -rf ./build`\n\'' "rm-rf in backticks after a commented quote"
+# Text that only mentions a command stays allowed in the common commit and PR shapes.
+expect_allow "$RMRF" $'git add -A && git commit -m "$(cat <<\'EOF\'\nrm -rf ./build\nEOF\n)"' "rm-rf line in a heredoc commit after git add"
+expect_allow "$PUSH" $'git add -A && git commit -m "$(cat <<\'EOF\'\ngit push origin main\nEOF\n)"' "push main line in a heredoc commit after git add"
+expect_allow "$RMRF" $'gh pr create --title "fix(cmdscan): scan" --body "$(cat <<\'EOF\'\nrm -rf ./build\nEOF\n)"' "rm-rf in a heredoc PR body with a parenthesized title"
+expect_allow "$RMRF" $'gh pr create --title \'fix: scan\' --body "$(cat <<\'EOF\'\nrm -rf ./build\nEOF\n)"' "rm-rf in a heredoc PR body with a single-quoted title"
+# shellcheck disable=SC2016 # backticks inside single quotes are literal
+expect_allow "$RMRF" 'git commit -m '"'"'Block `rm -rf ./build` in hooks'"'"'' "rm-rf code span in a single-quoted commit message"
+# shellcheck disable=SC2016 # backticks inside single quotes are literal
+expect_allow "$PUSH" 'gh pr create --title t --body '"'"'Never `git push origin main`.'"'"'' "push main code span in a single-quoted PR body"
+expect_block "$RMRF" $'git add "$(rm -rf ./build)" && git commit -m "$(cat <<\'EOF\'\nmsg\nEOF\n)"' "rm-rf in a substitution in git add before a heredoc commit"
+expect_block "$RMRF" $'git add -A; rm -rf ./build && git commit -m "$(cat <<\'EOF\'\nmsg\nEOF\n)"' "rm-rf between git add and a heredoc commit"
+expect_block "$RMRF" $'git add -A && bash -c "$(cat <<\'EOF\'\nrm -rf ./build\nEOF\n)"' "rm-rf in a heredoc run by bash -c after git add"
+expect_block "$RMRF" $'git -c x=y add -A && git commit -m "$(cat <<\'EOF\'\nrm -rf ./build\nEOF\n)"' "rm-rf in a heredoc commit after git add with global options"
+# shellcheck disable=SC2016 # the hook must see the unexpanded substitution
+expect_allow "$RMRF" 'echo "$(date)"' "rm-rf benign command substitution"
+expect_allow "$RMRF" 'diff <(ls a) <(ls b)' "rm-rf benign process substitution"
+
 # === H2: safety-block.py -- destructive commands, incl. wrapped payloads ===
 SAFETY="hooks/safety-block.py"
 expect_block "$SAFETY" 'rm -rf /Users/somebody' "safety combined root"
@@ -147,6 +217,16 @@ expect_block "$SAFETY" "watch 'rm -rf /etc'" "safety rm-rf inside quoted watch"
 expect_block "$SAFETY" "sh -c 'mkfs.ext4 /dev/sda'" "safety sh -c mkfs"
 expect_block "$SAFETY" "eval 'dd if=/dev/zero of=/dev/disk2'" "safety eval dd"
 expect_block "$SAFETY" "bash -c ':(){ :|:& };:'" "safety bash -c fork bomb"
+expect_block "$SAFETY" 'cat <(rm -rf /etc)' "safety process substitution"
+# shellcheck disable=SC2016 # the hook must see the unexpanded substitution
+expect_block "$SAFETY" 'echo "$(rm -rf /etc)"' "safety quoted command substitution"
+# shellcheck disable=SC2016 # the hook must see the unexpanded substitution
+expect_block "$SAFETY" 'echo '"'"'`'"'"' `rm -rf /etc`' "safety backticks after a single-quoted backtick"
+# shellcheck disable=SC2016 # the hook must see the unexpanded substitution
+expect_block "$SAFETY" 'echo "a\`b" `rm -rf /etc`' "safety backticks after an escaped backtick"
+# shellcheck disable=SC2016 # backticks inside single quotes are literal
+expect_allow "$SAFETY" 'git commit -m '"'"'Block `rm -rf /etc` in hooks'"'"'' "safety code span in a single-quoted commit message"
+expect_allow "$SAFETY" $'git add -A && git commit -m "$(cat <<\'EOF\'\nrm -rf /etc\nEOF\n)"' "safety heredoc commit after git add"
 # A quoted pattern that is only echoed (not executed) stays allowed even nested.
 expect_allow "$SAFETY" "bash -c 'echo \"rm -rf /\"'" "safety bash -c echo literal"
 # #52: combined short-flag wrappers (-lc/-ec/-xc/-ic) must not smuggle a payload.

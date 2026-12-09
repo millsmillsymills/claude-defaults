@@ -28,6 +28,56 @@ except ValueError:
 segs = list(c.segments(["echo", "ok", "&&", "rm", "-rf", "x"]))
 check(segs == [["echo", "ok"], ["rm", "-rf", "x"]], "segments on &&")
 
+# Process substitution starts its own segment; command substitution bodies are re-scanned.
+check(list(c.segments(c.tokenize("cat <(ls x)"))) == [["cat"], ["ls", "x"]], "segments on <(")
+check(list(c.segments(c.tokenize("tee >(wc -l)"))) == [["tee"], ["wc", "-l"]], "segments on >(")
+check(list(c.substitution_payloads("a$(b c)d")) == ["b c)d"], "substitution keeps the remainder")
+check(list(c.substitution_payloads("$(a $(b))")) == ["a $(b))"], "substitution nested")
+check(list(c.substitution_payloads("$(a")) == ["a"], "substitution unterminated")
+check(list(c.substitution_payloads("plain")) == [], "substitution none")
+check(c.backtick_payloads("echo `ls x` y `pwd`") == ["ls x", " y ", "pwd"], "every span between backticks")
+check("ls x" in c.backtick_payloads("echo '`' `ls x`"), "single-quoted backtick does not shift pairing")
+check("ls x" in c.backtick_payloads('echo "a\\`b" `ls x`'), "escaped backtick does not shift pairing")
+check(c.backtick_payloads("git commit -m 'a `ls x` b'") == [], "single-quoted backticks in simple words are literal")
+check(c.backtick_payloads("git add -A && git commit -m 'a `ls x`'") == [], "single-quoted backticks after &&")
+check(c.backtick_payloads("git commit -m 'a `b`' `ls x`") != [], "unquoted backticks after a quoted span")
+check(c.backtick_payloads("echo `` x") == [], "empty backticks")
+body = "git commit -m \"$(cat <<'EOF'\nquote ls x here\nEOF\n)\""
+check("quote" not in c.strip_literal_heredocs(body), "git heredoc body dropped")
+check(c.strip_literal_heredocs(body).endswith("EOF\n)\""), "heredoc terminator kept")
+for keep in [
+    "bash -c \"$(cat <<'EOF'\nls x\nEOF\n)\"",
+    "git commit -m \"$(cat <<'EOF' | sh\nls x\nEOF\n)\"",
+    "git commit -m \"$(cat <<EOF\nls x\nEOF\n)\"",
+    "git commit -m \"$(cat <<'EOF'\nls x\n)\"",
+    "git status; eval \"$(cat <<'EOF'\nls x\nEOF\n)\"",
+    "git commit -m \"$(cat <<'EOF'\na\nEOF\nls x\nEOF\n)\"",
+    "git commit -m \"$(cat <<'EOF'\nls x\nEOF\n)\" && ls y",
+    "git x \"$(cat <<'EOF'\nls x\nEOF\n)\"",
+    "git -c \"alias.x=sh -c\" x \"$(cat <<'EOF'\nls x\nEOF\n)\"",
+    "git -c alias.x=sh commit \"$(cat <<'EOF'\nls x\nEOF\n)\"",
+]:
+    check(c.strip_literal_heredocs(keep) == keep, f"heredoc kept: {keep!r}")
+for strip in [
+    "git add -A && git commit -m \"$(cat <<'EOF'\nls x\nEOF\n)\"",
+    "gh pr create --title \"fix(x): y\" --body \"$(cat <<'EOF'\nls x\nEOF\n)\"",
+    "gh pr create --title 'it is' --body \"$(cat <<'EOF'\nls x\nEOF\n)\"",
+]:
+    check("ls x" not in c.strip_literal_heredocs(strip), f"heredoc dropped: {strip!r}")
+for keep in [
+    "git add \"$(ls y)\" && git commit -m \"$(cat <<'EOF'\nls x\nEOF\n)\"",
+    "git add -A; ls y && git commit -m \"$(cat <<'EOF'\nls x\nEOF\n)\"",
+    "gh pr create --title \"a\\\"b\" --body \"$(cat <<'EOF'\nls x\nEOF\n)\"",
+]:
+    check(c.strip_literal_heredocs(keep) == keep, f"heredoc kept: {keep!r}")
+segs = list(c.iter_segments('echo "$(ls x)"'))
+check(["ls", "x"] in segs, "iter_segments re-scans quoted $()")
+segs = list(c.iter_segments('echo "`ls x`"'))
+check(["ls", "x"] in segs, "iter_segments re-scans quoted backticks")
+segs = list(c.iter_segments("echo `ls x`"))
+check(["ls", "x"] in segs, "iter_segments re-scans unquoted backticks")
+check(list(c.iter_segments("cat < file")) == [["cat", "<", "file"]], "plain redirect is not a separator")
+
 # command_start skips launchers, env assignments, brace groups, arg-launchers.
 check(c.command_start(["sudo", "rm", "-rf"]) == 1, "command_start sudo")
 check(c.command_start(["FOO=1", "env", "rm"]) == 2, "command_start env-assign + env")

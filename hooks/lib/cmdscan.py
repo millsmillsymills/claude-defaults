@@ -31,12 +31,49 @@ _OPERATORS = {"&&", "||", ";", "|", "&", "\n", "(", ")"}
 # arrives as `|\n`, `&&\n`, or `\n\n`; a token made up only of these chars is a
 # separator even when it isn't a member of `_OPERATORS` verbatim.
 _SEPARATOR_CHARS = frozenset("&|;\n()")
+# `<(` and `>(` open a process substitution; the command inside runs on its own,
+# so the token ends the current segment like `(` does.
+_PROC_SUBST_CHARS = _SEPARATOR_CHARS | {"<", ">"}
 _SHELL_WRAPPERS = {"bash", "sh", "zsh", "dash", "ksh"}
 # Redirection operators consume the following token (their target), which is not
 # an argument of the command. Dropping the pair keeps a redirect target like
 # `> /var/log/x` from being mistaken for a command operand.
 _REDIRECTS = {">", ">>", "<", "<<", "<<<", "&>", ">&", "1>", "1>>", "2>", "2>>"}
 _MAX_DEPTH = 5
+# Words with no shell-active characters: bare words, double-quoted text without
+# `$`, backticks or backslashes, or single-quoted text. Each alternative starts
+# with a distinct character and ends at the shell's own word boundary, so a
+# full match is the shell's own reading of the quotes. Anything else rules out
+# the shape. Bare characters are matched one at a time so that each character
+# has exactly one way to match; `[\w...]+` inside `*` backtracks exponentially.
+_SIMPLE_UNIT = r"""[\w./:=@%+,-]|"[^"$`\\]*"|'[^']*'|[ \t]"""
+_SIMPLE_WORDS = r"(?:" + _SIMPLE_UNIT + r")*"
+# Simple words joined by list operators. Quotes are read exactly here, so a
+# backtick inside single quotes is known to be literal.
+_RE_SIMPLE_LIST = re.compile(r"(?:" + _SIMPLE_UNIT + r"|&&|\|\||;)*")
+# `git add` with simple words may precede the text subcommand: it stores files,
+# never the message, and names a built-in so no alias or global option applies.
+_GIT_ADD_PREFIX = r"(?:[ \t]*git[ \t]+add[ \t]" + _SIMPLE_WORDS + r"&&)?"
+# Built-in subcommands that only store the text. Naming them right after
+# git/gh rules out global options (`-c alias.x=!sh`) and aliases, since git and
+# gh refuse aliases that shadow a built-in command.
+_TEXT_SUBCOMMANDS = (
+    r"(?:git[ \t]+(?:commit|tag|notes)"
+    r"|gh[ \t]+(?:pr[ \t]+(?:create|edit|comment|review)"
+    r"|issue[ \t]+(?:create|edit|comment)"
+    r"|release[ \t]+(?:create|edit)))"
+)
+_RE_LITERAL_HEREDOC_CMD = re.compile(
+    _GIT_ADD_PREFIX
+    + r"[ \t]*"
+    + _TEXT_SUBCOMMANDS
+    + r"[ \t]"
+    + _SIMPLE_WORDS
+    + r'"\$\(cat <<([\'"])([A-Za-z_]\w*)\1\n(.*)\n\2\n\)"'
+    + _SIMPLE_WORDS
+    + r"\s*",
+    re.S,
+)
 
 # Launcher prefixes that delegate to the command that follows and take no
 # arguments of their own. Skipping them stops `command rm`, `nohup git` (etc.)
@@ -287,11 +324,18 @@ def tokenize(cmd: str) -> list[str]:
     return list(lex)
 
 
+def _is_separator(token: str) -> bool:
+    """True if `token` ends one command segment and begins the next."""
+    if token in _OPERATORS or set(token) <= _SEPARATOR_CHARS:
+        return True
+    return "(" in token and set(token) <= _PROC_SUBST_CHARS
+
+
 def segments(tokens: list[str]):
     """Split a token list into command segments on shell operators."""
     seg: list[str] = []
     for token in tokens:
-        if token in _OPERATORS or set(token) <= _SEPARATOR_CHARS:
+        if _is_separator(token):
             if seg:
                 yield seg
                 seg = []
@@ -427,6 +471,59 @@ def nested_payloads(seg: list[str]):
             yield payload
 
 
+def substitution_payloads(token: str):
+    """Yield the text after the first `$(` in `token`, for the caller to re-scan.
+
+    shlex keeps a quoted `"$(...)"` inside one word token, yet the shell still
+    runs the command in it. The body is deliberately not cut at a matching `)`:
+    quotes, escapes and `case` patterns make paren matching unreliable, and an
+    early cut would leave the rest of the body unscanned. Re-scanning the whole
+    remainder over-blocks rather than under-blocks, and `(`/`)` are separators,
+    so each command inside still lands in a segment of its own.
+    """
+    i = token.find("$(")
+    if i != -1:
+        yield token[i + 2 :]
+
+
+def backtick_payloads(cmd: str) -> list[str]:
+    """Every span between two backticks in the raw command string.
+
+    Read before tokenizing because shlex splits an unquoted body at its spaces.
+    Pairing backticks would need the shell's quote state, and one quoted or
+    escaped backtick shifts every pair after it, so every span between
+    consecutive backticks is returned: each real body is one of them. The
+    exception is a command of simple words, where quotes are read exactly and
+    every backtick sits inside single quotes, so none of them runs.
+    """
+    if _RE_SIMPLE_LIST.fullmatch(cmd):
+        return []
+    return [body for body in cmd.split("`")[1:-1] if body.strip()]
+
+
+def strip_literal_heredocs(cmd: str) -> str:
+    """Drop the literal heredoc body from one exact commit-message shape.
+
+    Agents pass commit messages and PR bodies as
+    `git ... "$(cat <<'EOF'\n...\nEOF\n)" ...`. With a quoted delimiter the
+    body is text, so scanning its lines as commands blocks any message that
+    merely mentions a dangerous command. Only that exact shape qualifies: the
+    whole command is one built-in text-storing subcommand (`git commit`,
+    `gh pr create`, ...), optionally after `git add ... &&`, with no global
+    options, its other words carry no shell syntax beyond plain quoting, the
+    substitution is nothing but `cat` with the heredoc, and
+    no body line could end the heredoc early. Anything else -- a separator, a
+    pipe or redirect, `eval`/`bash -c`, a second heredoc -- is scanned in full.
+    """
+    m = _RE_LITERAL_HEREDOC_CMD.fullmatch(cmd)
+    if m is None:
+        return cmd
+    delimiter, body = m.group(2), m.group(3)
+    if any(line.strip() == delimiter for line in body.split("\n")):
+        return cmd
+    return cmd[: m.start(3)] + cmd[m.end(3) :]
+
+
 def fallback_payload(seg: list[str]) -> str:
     """The wrapped command string a de-quoted `bash -c`/`eval` segment carries.
 
@@ -474,13 +571,17 @@ def iter_segments(cmd: str, depth: int = 0, max_depth: int = _MAX_DEPTH):
     """Yield every command segment in `cmd`, recursing into wrapped payloads.
 
     Each yielded value is a token list (one command invocation). Payloads
-    carried by `bash -c`/`eval`/... are unwrapped and their segments yielded
-    too, so a guard sees the real command regardless of wrapping. Nesting past
+    carried by `bash -c`/`eval`/... and the bodies of `$(...)`/backtick
+    substitutions are unwrapped and their segments yielded too, so a guard sees
+    the real command regardless of wrapping. Nesting past
     `max_depth` raises `DepthLimitExceeded` -- the inner command would otherwise
     go unscanned, so the caller must fail closed rather than allow it.
     """
     if depth > max_depth:
         raise DepthLimitExceeded(f"wrapper nesting exceeded {max_depth} levels")
+    cmd = strip_literal_heredocs(cmd)
+    for payload in backtick_payloads(cmd):
+        yield from iter_segments(payload, depth + 1, max_depth)
     try:
         tokens = tokenize(cmd)
     except ValueError:
@@ -490,3 +591,7 @@ def iter_segments(cmd: str, depth: int = 0, max_depth: int = _MAX_DEPTH):
         yield seg
         for payload in nested_payloads(seg):
             yield from iter_segments(payload, depth + 1, max_depth)
+        for token in seg:
+            for payload in substitution_payloads(token):
+                if payload.strip():
+                    yield from iter_segments(payload, depth + 1, max_depth)
