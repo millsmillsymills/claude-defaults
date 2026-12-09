@@ -9,12 +9,14 @@ TESTS=(
   tests/test-redact-existing.sh
   tests/test-truncate.sh
   tests/test-hooks.sh
+  tests/test-metadata-logging.sh
   tests/test-cmdscan.sh
   tests/test-guard-hooks.sh
   tests/test-convention-hooks.sh
   tests/test-public-review-gate.sh
   tests/test-hook-resilience.sh
   tests/test-install.sh
+  tests/test-private-install.sh
   tests/test-doctor.sh
   tests/test-statusline.sh
 )

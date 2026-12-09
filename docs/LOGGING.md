@@ -1,6 +1,61 @@
-# Tool-Call Logging
+# Tool-call logging and retention
 
-Every tool call (including all `mcp__*` invocations) is logged to `~/.claude/logs/tool-calls-YYYY-MM-DD.jsonl` by `hooks/log-tool-calls.sh` and rotated by `hooks/log-rotate.sh`.
+Tool-call logging is off unless you explicitly opt in. For a shell session:
+
+```bash
+CLAUDE_DEFAULTS_TOOL_LOG=metadata claude
+```
+
+For persistent machine-only opt-in, set the same variable in your local shell
+or user settings. The PostToolUse hook writes private, UTC-day-partitioned files
+under `~/.claude/tool-metadata/`. An entry has exactly these fields:
+
+```json
+{"schema_version":1,"event":"tool_completed","tool_class":"mcp"}
+```
+
+Tool classes are `shell`, `read`, `write`, `agent`, `mcp`, and `other`. These
+are best-effort completion counts, not timings, success rates, or a complete
+audit. No arguments, output, working directory, usernames, session/tool IDs
+or private MCP names are copied from the event. The day is in the filename.
+Malformed or oversized events, write failures and contested locks can skip a
+row without affecting the tool. Each day's file is capped at 1 MiB.
+
+The logger prunes its own older dated files during opted-in completions. It
+keeps the current UTC day and the prior 29 days by default. To choose a
+different window, set `CLAUDE_DEFAULTS_METADATA_RETAIN_DAYS` to an integer from
+1 to 365. This is not a deletion deadline when the logger is off or idle.
+Legacy payload logs live in a separate directory and are not processed by the
+metadata hook. Some security guard failures still emit separate diagnostics;
+the prompt-based Stop hook is also independent of this switch.
+
+## Conversation history
+
+The public template sets `cleanupPeriodDays: 30` for new installs and upgrades
+where no explicit preference exists. The installer keeps any previously
+explicit value. Before intentionally lowering the value, decide what history
+you need to retain, export or back it up to private storage, and review how
+your Claude version applies retention. The next client run may remove older
+history. Do not expect uninstall to restore pruned data. An explicit local
+setting such as `365` retains the longer preference across installer updates.
+
+## Legacy payload logs (reference only)
+
+Normal install and sessions do not run the original data-collecting logger or
+rotate/prune its existing files. Installation only tightens the POSIX mode
+of an existing real, owner-owned diagnostics directory, removing group/other
+access while preserving owner permissions. It does not read or change any log
+file. A missing/unsafe location is created safely or reported as an error;
+symlinks and unverified ownership are never followed or repaired in place.
+Mode-bit checks do not audit filesystem ACLs. Guard diagnostics contain only a
+fixed hook name, category, and timestamp, not raw exceptions or tool payloads. The installer removes the hooks it previously
+managed, but review any manually configured logging hooks separately. Legacy
+scripts remain to interpret earlier files; treat them as sensitive and review
+existing files in place before deliberately retaining, archiving, or deleting
+them. Do not re-enable content capture to collect counts.
+
+The following sections describe the historical `~/.claude/logs/tool-calls-*`
+format and manual tools. They do not describe the metadata opt-in.
 
 ## Schema
 
@@ -82,11 +137,11 @@ Patterns auto-stripped before write (source of truth: `hooks/lib/_log_core.py` `
 
 This table is a summary; `_log_core.py` is the full, authoritative set.
 
-If you need to add a pattern, edit `hooks/lib/_log_core.py`'s `_PATTERNS` list -- it's the single source of truth, imported by all three callers (`redact.py` CLI, `jsonl_write.py` CLI, and the live `log_tool_call.py` logging pipeline). Add a case to `tests/test-redaction.sh`. To re-redact older logs after adding a pattern, run `python3 scripts/redact-existing-logs.py <log-file>` (one-off; not auto-installed). It rewrites each file via `os.replace`, so run it only against rotated/inactive logs or when no Claude session is active -- a live logger appending to the old inode would lose those writes.
+If you need to add a pattern, edit `hooks/lib/_log_core.py`'s `_PATTERNS` list -- it's the single source of truth, imported by all three callers (`redact.py` CLI, `jsonl_write.py` CLI, and the legacy `log_tool_call.py` logging pipeline). Add a case to `tests/test-redaction.sh`. To re-redact older logs after adding a pattern, run `python3 scripts/redact-existing-logs.py <log-file>` (one-off; not auto-installed). It rewrites each file via `os.replace`, so run it only against rotated/inactive logs or when no Claude session is active -- a live logger appending to the old inode would lose those writes.
 
 ## Rotation policy
 
-`log-rotate.sh` runs on `SessionEnd`:
+Older versions ran `log-rotate.sh` on `SessionEnd`. If you deliberately run the legacy utility yourself, it can mutate old logs:
 
 1. If `tool-calls-YYYY-MM-DD.jsonl` exceeds `CLAUDE_LOG_ROTATE_BYTES` (default `104857600` = 100 MB), gzip-rotate it to `tool-calls-YYYY-MM-DD.jsonl.<N>.gz` (`<N>` is next available integer)
 2. Delete any `tool-calls-*.jsonl*` older than `CLAUDE_LOG_RETAIN_DAYS` mtime days (default 365)

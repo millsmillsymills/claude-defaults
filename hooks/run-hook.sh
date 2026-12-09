@@ -5,30 +5,31 @@
 #
 # Invariant: never exit non-zero for OUR OWN plumbing errors -- only the real
 # hook's exit code (which may be 2 to block) is propagated. A hook that can't be
-# found fails OPEN (exit 0), with a loud, durable signal for security hooks.
+# found fails OPEN (exit 0), with a loud signal for security hooks.
 # Link/dir repair belongs to doctor.sh, not this hot path.
 set -uo pipefail
 
 CLAUDE_DIR="${HOME}/.claude"
-mkdir -p "${CLAUDE_DIR}/logs" "${CLAUDE_DIR}/hooks/lib" 2>/dev/null || true
 
 # Hooks whose absence leaves the user UNPROTECTED. The deny-list in settings.json
 # only backstops the rm-rf/sudo classes; these guard dd/mkfs/fdisk/fork-bomb/
 # chmod-777/force-push too. A silent skip of one is the worst failure mode, so
 # any skip below is logged durably and warned loudly rather than failing open
 # quietly.
-SECURITY_HOOKS=" safety-block.py block-rm-rf.py block-push-main.py gate-public-review.sh "
+SECURITY_HOOKS=" safety-block.py block-rm-rf.py block-push-main.py block-research-env-clobber.py gate-public-review.sh "
 
-# Record a security hook being skipped to a durable log AND stderr, so a
-# never-ran guard is visible after the fact instead of silently allowing.
+# Always warn on stderr. Record a durable diagnostic only when its private
+# destination can be verified by the no-follow writer.
 warn_security_skip() {
   local reason="$1"
   case "$SECURITY_HOOKS" in
   *" ${name} "*)
     echo "run-hook.sh: SECURITY hook '${name}' SKIPPED (${reason});" >&2
     echo "  destructive-command guard NOT enforced. Run scripts/doctor.sh." >&2
-    echo "$(date -u '+%Y-%m-%dT%H:%M:%SZ') ${name} ${reason}" \
-      >>"${CLAUDE_DIR}/logs/hook-errors.log" 2>/dev/null || true
+    if [ -n "$repo_hooks" ] && command -v python3 >/dev/null 2>&1; then
+      python3 "$repo_hooks/lib/private_paths.py" guard-skip "$name" not-found ||
+        echo "run-hook.sh: durable diagnostic not written; see warning above." >&2
+    fi
     ;;
   esac
 }

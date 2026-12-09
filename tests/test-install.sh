@@ -14,7 +14,12 @@ cat >"$TEST_HOME/.claude/settings.json" <<'PRE'
 {
   "$schema": "https://json.schemastore.org/claude-code-settings.json",
   "enabledPlugins": {"foo@bar": true, "baz@qux": false},
-  "skipAutoPermissionPrompt": true
+  "skipAutoPermissionPrompt": true,
+  "cleanupPeriodDays": 365,
+  "hooks": {
+    "PreToolUse": [{"hooks": [{"type": "command", "command": "$HOME/.claude/hooks/run-hook.sh log-tool-calls.sh pre"}]}],
+    "SessionEnd": [{"hooks": [{"type": "command", "command": "$HOME/.claude/hooks/run-hook.sh log-rotate.sh"}]}]
+  }
 }
 PRE
 
@@ -27,6 +32,12 @@ fail_msg() {
   echo "FAIL: $1" >&2
   fail=$((fail + 1))
 }
+
+# Existing payload logs must not change during an upgrade.
+mkdir -m 750 "$HOME/.claude/logs"
+legacy_log="$HOME/.claude/logs/tool-calls-2000-01-01.jsonl"
+echo "synthetic legacy record" >"$legacy_log"
+legacy_file_metadata=$(python3 -c 'import os, sys; s=os.stat(sys.argv[1]); print(s.st_mode, s.st_mtime_ns, s.st_size)' "$legacy_log")
 
 # Run installer
 bash "$REPO_DIR/scripts/install.sh" >/dev/null || fail_msg "install.sh exited non-zero"
@@ -42,9 +53,24 @@ got=$(jq -r '.enabledPlugins."foo@bar"' "$TEST_HOME/.claude/settings.json")
 got=$(jq -r '.skipAutoPermissionPrompt' "$TEST_HOME/.claude/settings.json")
 [ "$got" = "true" ] || fail_msg "skipAutoPermissionPrompt=$got"
 
+grep -qx 'synthetic legacy record' "$legacy_log" || fail_msg "legacy payload log modified"
+[ "$(python3 -c 'import os, stat, sys; print(oct(stat.S_IMODE(os.stat(sys.argv[1]).st_mode)))' "$HOME/.claude/logs")" = 0o700 ] ||
+  fail_msg "legacy payload log directory was not made private"
+[ "$legacy_file_metadata" = "$(python3 -c 'import os, sys; s=os.stat(sys.argv[1]); print(s.st_mode, s.st_mtime_ns, s.st_size)' "$legacy_log")" ] ||
+  fail_msg "legacy payload log metadata changed"
+[ ! -e "$HOME/.mcp.json" ] || fail_msg "default install created MCP config"
+
 # Hooks block merged
 got=$(jq '.hooks.PreToolUse | length' "$TEST_HOME/.claude/settings.json")
 [ "$got" -ge 3 ] || fail_msg "hooks.PreToolUse has only $got entries (expected >=3)"
+
+# An upgrade must not silently shorten conversation retention or run legacy logging.
+got=$(jq -r '.cleanupPeriodDays' "$TEST_HOME/.claude/settings.json")
+[ "$got" = "365" ] || fail_msg "existing explicit cleanupPeriodDays changed"
+if jq -r '.. | objects | .command? // empty' "$TEST_HOME/.claude/settings.json" |
+  grep -Eq 'log-tool-calls[.]sh|log-rotate[.]sh'; then
+  fail_msg "a legacy logging hook survived the upgrade"
+fi
 
 # Legacy skill survived
 [ -d "$TEST_HOME/.claude/skills/legacy-skill" ] || fail_msg "legacy-skill removed"
@@ -63,8 +89,8 @@ bash "$REPO_DIR/scripts/uninstall.sh" >/dev/null || fail_msg "uninstall.sh exite
 # After uninstall: symlinks gone, settings.json restored
 [ -L "$TEST_HOME/.claude/CLAUDE.md" ] && fail_msg "CLAUDE.md still symlinked after uninstall"
 [ -L "$TEST_HOME/.claude/hooks/safety-block.py" ] && fail_msg "safety-block.py still symlinked"
-got=$(jq -r '.hooks // "none"' "$TEST_HOME/.claude/settings.json")
-[ "$got" = "none" ] || [ "$got" = "null" ] || fail_msg "settings.json hooks block not removed by uninstall"
+[ "$(jq -r '.hooks.PreToolUse[0].hooks[0].command | contains("log-tool-calls.sh pre")' "$TEST_HOME/.claude/settings.json")" = true ] ||
+  fail_msg "uninstall did not restore pre-existing legacy settings"
 
 # P1-2: User's existing custom hooks survive merge.
 TEST_HOME2=$(mktemp -d -t claude-defaults-userhook.XXXXXX)
@@ -152,32 +178,27 @@ got=$(jq -r '.hooks.PreToolUse[]?.hooks[]?.command // ""' "$TEST_HOME4/.claude/s
 export HOME="$HOME2_OLD"
 rm -rf "$TEST_HOME4"
 
-# M9: --force overwrite of ~/.mcp.json must back up the existing file first.
+# Explicit MCP installation must not copy or overwrite an existing config.
 TEST_HOME5=$(mktemp -d -t claude-defaults-mcp.XXXXXX)
 export HOME="$TEST_HOME5"
-mkdir -p "$TEST_HOME5/.claude"
 echo '{"mcpServers":{"mine":{"command":"foo"}}}' >"$TEST_HOME5/.mcp.json"
-bash "$REPO_DIR/scripts/install.sh" --force mcp >/dev/null || fail_msg "M9: --force mcp failed"
-mcp_backup=$(cat "$TEST_HOME5/.claude/backups/pre-claude-defaults-"*/mcp.json 2>/dev/null | grep -c 'mine' || true)
-[ "$mcp_backup" -ge 1 ] || fail_msg "M9: existing ~/.mcp.json not backed up before --force overwrite"
+bash "$REPO_DIR/scripts/install.sh" --force mcp >/dev/null || fail_msg "existing MCP config was not handled"
+[ "$(jq -r '.mcpServers.mine.command' "$TEST_HOME5/.mcp.json")" = foo ] ||
+  fail_msg "force changed existing MCP config"
+[ ! -e "$TEST_HOME5/.claude" ] || fail_msg "force copied existing MCP config into defaults state"
 export HOME="$HOME2_OLD"
 rm -rf "$TEST_HOME5"
 
-# #117: --force mcp through a SYMLINKED ~/.mcp.json must not write through the
-# link and clobber its target; it backs up the target, then replaces the link
-# with a fresh real file.
+# Neither the symlink nor its target is read for backup/replaced.
 TEST_HOME5B=$(mktemp -d -t claude-defaults-mcpsym.XXXXXX)
 export HOME="$TEST_HOME5B"
-mkdir -p "$TEST_HOME5B/.claude"
 echo '{"mcpServers":{"precious":{"command":"keep"}}}' >"$TEST_HOME5B/precious.json"
 ln -s "$TEST_HOME5B/precious.json" "$TEST_HOME5B/.mcp.json"
-bash "$REPO_DIR/scripts/install.sh" --force mcp >/dev/null || fail_msg "#117: --force mcp over symlink failed"
-got=$(jq -r '.mcpServers.precious.command // ""' "$TEST_HOME5B/precious.json" 2>/dev/null)
-[ "$got" = "keep" ] || fail_msg "#117: symlink target was clobbered (got=$got)"
-[ -L "$TEST_HOME5B/.mcp.json" ] && fail_msg "#117: ~/.mcp.json still a symlink after --force"
-[ -f "$TEST_HOME5B/.mcp.json" ] || fail_msg "#117: ~/.mcp.json not created as a real file"
-bk=$(cat "$TEST_HOME5B/.claude/backups/pre-claude-defaults-"*/mcp.json 2>/dev/null | grep -c 'precious' || true)
-[ "$bk" -ge 1 ] || fail_msg "#117: symlink target content not backed up"
+bash "$REPO_DIR/scripts/install.sh" --force mcp >/dev/null || fail_msg "symlinked MCP config was not handled"
+[ -L "$TEST_HOME5B/.mcp.json" ] || fail_msg "force replaced MCP symlink"
+[ "$(jq -r '.mcpServers.precious.command' "$TEST_HOME5B/precious.json")" = keep ] ||
+  fail_msg "force changed symlink target"
+[ ! -e "$TEST_HOME5B/.claude" ] || fail_msg "force copied MCP symlink target"
 export HOME="$HOME2_OLD"
 rm -rf "$TEST_HOME5B"
 
@@ -200,17 +221,34 @@ rm -rf "$TEST_HOME5C"
 TEST_HOME6=$(mktemp -d -t claude-defaults-reverse.XXXXXX)
 export HOME="$TEST_HOME6"
 mkdir -p "$TEST_HOME6/.claude"
-bash "$REPO_DIR/scripts/install.sh" settings mcp >/dev/null || fail_msg "M7/M8: fresh install failed"
+# The worker must not even inherit the synthetic secret.
+mkdir "$TEST_HOME6/test-bin"
+export MCP_TEST_PYTHON
+MCP_TEST_PYTHON=$(command -v python3)
+cat >"$TEST_HOME6/test-bin/python3" <<'SHIM'
+#!/usr/bin/env bash
+[ "${EXA_API_KEY+x}" != x ] || exit 90
+exec "$MCP_TEST_PYTHON" "$@"
+SHIM
+chmod +x "$TEST_HOME6/test-bin/python3"
+PATH="$TEST_HOME6/test-bin:$PATH" EXA_API_KEY=SYNTHETIC_SECRET \
+  bash "$REPO_DIR/scripts/install.sh" settings mcp >/dev/null || fail_msg "M7/M8: fresh install failed"
+unset MCP_TEST_PYTHON
 [ -f "$TEST_HOME6/.claude/settings.json" ] || fail_msg "M7: settings.json not created"
 [ -f "$TEST_HOME6/.mcp.json" ] || fail_msg "M8: .mcp.json not created"
+cmp -s "$TEST_HOME6/.mcp.json" "$REPO_DIR/mcp-template.json" ||
+  fail_msg "M8: synthetic secret or connectors reached the created scaffold"
+[ "$(python3 -c 'import os, stat, sys; print(oct(stat.S_IMODE(os.stat(sys.argv[1]).st_mode)))' "$HOME/.mcp.json")" = 0o600 ] ||
+  fail_msg "M8: scaffold is not private"
+
 bash "$REPO_DIR/scripts/uninstall.sh" >/dev/null || fail_msg "M7/M8: uninstall failed"
 [ -f "$TEST_HOME6/.claude/settings.json" ] && fail_msg "M7: fresh-created settings.json left behind after uninstall"
 [ -f "$TEST_HOME6/.mcp.json" ] && fail_msg "M8: fresh-created ~/.mcp.json left behind after uninstall"
 export HOME="$HOME2_OLD"
 rm -rf "$TEST_HOME6"
 
-# #39-1: a pre-existing ~/.mcp.json is backed up into the snapshot dir, but
-# uninstall must NOT leave a stray ~/.claude/mcp.json behind from restoring it.
+# #39-1: a pre-existing ~/.mcp.json is neither backed up nor touched during a
+# combined install; uninstall must leave it in place.
 TEST_HOME7=$(mktemp -d -t claude-defaults-strayy.XXXXXX)
 export HOME="$TEST_HOME7"
 mkdir -p "$TEST_HOME7/.claude"
@@ -218,9 +256,9 @@ echo '{"mcpServers":{"mine":{"command":"foo"}}}' >"$TEST_HOME7/.mcp.json"
 bash "$REPO_DIR/scripts/install.sh" --force mcp settings >/dev/null || fail_msg "#39-1: install failed"
 bash "$REPO_DIR/scripts/uninstall.sh" >/dev/null || fail_msg "#39-1: uninstall failed"
 [ -e "$TEST_HOME7/.claude/mcp.json" ] && fail_msg "#39-1: stray ~/.claude/mcp.json left after uninstall"
-# Original ~/.mcp.json content must be restored, not removed.
+# Original ~/.mcp.json content must stay in place.
 got=$(jq -r '.mcpServers.mine.command // ""' "$TEST_HOME7/.mcp.json" 2>/dev/null)
-[ "$got" = "foo" ] || fail_msg "#39-1: ~/.mcp.json not restored to original (got=$got)"
+[ "$got" = "foo" ] || fail_msg "#39-1: ~/.mcp.json did not retain original content (got=$got)"
 export HOME="$HOME2_OLD"
 rm -rf "$TEST_HOME7"
 
@@ -294,6 +332,8 @@ export HOME="$TEST_HOME9"
 mkdir -p "$TEST_HOME9/.claude"
 bash "$REPO_DIR/scripts/install.sh" >/dev/null || fail_msg "#42: fresh install failed"
 bash "$REPO_DIR/scripts/validate.sh" >/dev/null || fail_msg "#42: validate.sh non-zero on fresh install"
+[ "$(jq -r '.cleanupPeriodDays' "$HOME/.claude/settings.json")" = "30" ] ||
+  fail_msg "#42: fresh install did not default to 30 days"
 rm -f "$TEST_HOME9/.claude/hooks/safety-block.py"
 bash "$REPO_DIR/scripts/validate.sh" >/dev/null && fail_msg "#42: validate.sh exited 0 on tampered install"
 export HOME="$HOME2_OLD"
