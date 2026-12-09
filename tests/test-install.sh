@@ -431,6 +431,8 @@ export HOME="$TEST_HOME13B"
 mkdir -p "$TEST_HOME13B/.claude"
 jq '{hooks: {Stop: [{hooks: [.[] | select(.[0] == "Stop") | .[2]]}]}}' \
   "$REPO_DIR/scripts/managed-hook-migrations.json" >"$TEST_HOME13B/.claude/settings.json"
+seeded=$(jq '[.hooks.Stop[].hooks[]] | length' "$TEST_HOME13B/.claude/settings.json")
+[ "$seeded" -ge 1 ] || fail_msg "stop-retired: managed-hook-migrations.json lists no retired Stop handler"
 bash "$REPO_DIR/scripts/install.sh" settings >/dev/null || fail_msg "stop-retired: install failed"
 left=$(jq --slurpfile m "$REPO_DIR/scripts/managed-hook-migrations.json" \
   '[.hooks.Stop[]?.hooks[]? as $h | $m[0][] | select(.[0] == "Stop" and .[2] == $h)] | length' \
