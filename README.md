@@ -254,7 +254,9 @@ Separate guard diagnostics and the Stop prompt have their own behavior.
 
 A `Stop` hook of `type: "prompt"` (configured in `settings.json`) reviews Claude's final response with a fast model and forces continuation if Claude is rationalizing incomplete work ("out of scope," "pre-existing," "follow-up," etc.). Tune the prompt in `settings.json`'s `hooks.Stop[0].hooks[0].prompt` if it's too strict or too lax.
 
-**Privacy:** a `prompt`-type Stop hook transmits Claude's full response to the fast model unredacted (log redaction does not cover this channel). Low risk on a single-account local setup; see [Privacy implications](docs/HOOKS.md#privacy-implications) before using it under shared or multi-account deployments.
+A second prompt Stop hook (`hooks.Stop[0].hooks[1]`) rejects a final response that names a GitHub PR or issue, a Linear issue, or a Notion page without its URL, so drafted messages and updates carry links. In drafts for other people, it also asks for each link to sit behind the item's label (`[api-server 385](url)`) instead of a bare URL. `stop-guard.sh` caps the Stop hooks at 4 re-prompts in a row, and ends the turn without re-prompting while a background subagent or workflow is running. See [docs/HOOKS.md](docs/HOOKS.md#link-check-stop-hook-type-prompt).
+
+**Privacy:** the `prompt`-type Stop hooks send the full Stop hook input, including Claude's final response, to the fast model unredacted (log redaction does not cover this channel). Low risk on a single-account local setup; see [Prompt hook privacy](docs/HOOKS.md#prompt-hook-privacy) before using them under shared or multi-account deployments.
 
 ## Plugins and Skills
 
