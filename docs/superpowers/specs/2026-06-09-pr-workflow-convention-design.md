@@ -48,8 +48,9 @@ Verified against `https://code.claude.com/docs/en/hooks`:
   block or alter the permission flow.
 - **Exit 2 blocks** and feeds stderr to Claude. For `Stop`, exit 2 prevents the
   stop and continues the turn.
-- **`stop_hook_active` is not in the current input schema.** Loop-prevention must
-  not depend on it; a session-scoped marker file is used instead.
+- **`stop_hook_active` was not in the input schema when this was written.** Loop
+  prevention here does not depend on it; a session-scoped marker file is used
+  instead. Current Claude Code provides it (see `hooks/stop-guard.sh`).
 
 ### Consequence: a pre-existing bug
 
