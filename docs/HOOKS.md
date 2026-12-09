@@ -168,11 +168,19 @@ Inline prompt-type hook in `settings.json`. Sends Claude's final response to a f
 
 To tune: edit the `prompt` field in `settings.json` `hooks.Stop[0].hooks[0]`.
 
-#### Privacy implications
+### Link-check Stop hook (`type: "prompt"`)
 
-`type: "prompt"` sends the assistant's full final response text to a fast model on every session end. Redaction (`_log_core.redact_value`) runs only in the JSONL logging path -- it never touches the Stop-hook channel. If Claude echoes a secret in its response (e.g. a connection URL surfaced while debugging), that text reaches the fast model unredacted.
+Second inline prompt-type hook (`hooks.Stop[0].hooks[1]`). Rejects a final response that names a GitHub PR/issue/release/discussion, a Linear issue/project/document, or a Notion page without a URL, when the URL can be built or looked up. Strictest on drafted messages for other people (Slack posts, emails, status updates, PR/issue comments). The rejection reason tells Claude how to get each URL (`gh ... --json url`, Linear `get_issue`, Notion search). Commit SHAs, branch names, file paths, and items Claude says it could not find a URL for pass.
 
-Low severity for a single-account local setup (primary and fast model share one account). It grows under shared deployments, multi-account routing, or providers that log requests. To avoid it entirely, remove the Stop hook or switch it to `type: "command"` with pre-redaction -- but a `command` hook gets no LLM judgment, so the anti-rationalization loop would need reimplementing against its own logic.
+Loop-safe: it returns `{"ok": true}` whenever `stop_hook_active` is set, so it forces at most one continuation per stop. It sees only `last_assistant_message`, so a message Claude already sent through a tool earlier in the turn is not checked.
+
+To change the prompt, also add the old handler to `scripts/managed-hook-migrations.json`; the settings merge matches handlers by exact content, so an edited prompt otherwise leaves the old copy installed beside the new one.
+
+### Prompt hook privacy
+
+Both prompt hooks send the assistant's full final response text to a fast model every time Claude finishes responding. Redaction (`_log_core.redact_value`) runs only in the JSONL logging path -- it never touches the Stop-hook channel. If Claude echoes a secret in its response (e.g. a connection URL surfaced while debugging), that text reaches the fast model unredacted.
+
+Low severity for a single-account local setup (primary and fast model share one account). It grows under shared deployments, multi-account routing, or providers that log requests. To avoid it entirely, remove the prompt hooks or switch them to `type: "command"` with pre-redaction -- but a `command` hook gets no LLM judgment, so the anti-rationalization and link checks would need reimplementing against their own logic.
 
 ## Adding your own hook
 
