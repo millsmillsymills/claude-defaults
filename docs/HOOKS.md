@@ -166,9 +166,25 @@ SessionEnd.
 
 ### Anti-rationalization Stop hook (`type: "prompt"`)
 
-Inline prompt-type hook in `settings.json`. Sends Claude's final response to a fast model that returns `{"ok": false, "reason": "..."}` or `{"ok": true}`. If rejected, Claude must continue.
+The first Stop prompt in `settings.json` checks whether Claude is making excuses for
+unfinished work it could have completed. It also flags material factual claims the
+response presents as settled without a stated check or source that supports them.
+For example, it can flag a claim about the whole population based on a sample.
+Claims scoped to the sample or marked as uncertain pass the factual-claim check.
+Both checks respect safety constraints, permission denials, user choices, and
+unavailable evidence. A factual-claim rejection names the claims for Claude to
+verify using available, authorized evidence.
 
-To tune: edit the `prompt` field in `settings.json` `hooks.Stop[0].hooks[0]`.
+Claude Code appends the [full Stop input](https://code.claude.com/docs/en/hooks#stop-input)
+to this [prompt](https://code.claude.com/docs/en/hooks#prompt-hook-configuration).
+The prompt limits the review to `last_assistant_message`. The response may
+describe earlier checks. The hook input includes no tool results or transcript
+contents to confirm them. Claude can continue when the model returns
+`{"ok": false, "reason": "..."}`, subject to the Stop re-prompt cap.
+
+To tune it, edit `hooks.Stop[0].hooks[0].prompt` in `settings.json` and add the
+previous handler to `scripts/managed-hook-migrations.json`. The installer matches
+handlers by exact content.
 
 ### Link-check Stop hook (`type: "prompt"`)
 
