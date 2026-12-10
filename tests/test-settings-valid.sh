@@ -46,5 +46,15 @@ if grep -q '^Write(' <<<"$deny"; then
   fail=$((fail + 1))
 fi
 
+# 6. The factual-claim check has a visible response boundary and names the claims.
+jq -e '.hooks.Stop[0].hooks[0] |
+  .type == "prompt" and (.prompt |
+    contains("Judge only last_assistant_message") and
+    contains("Check these claims: [specific claims]."))' settings.json >/dev/null ||
+  {
+    echo "FAIL: Stop prompt is missing the factual-claim check contract" >&2
+    fail=$((fail + 1))
+  }
+
 [ "$fail" = "0" ] || exit 1
 echo "test-settings-valid: PASS"

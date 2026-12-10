@@ -441,6 +441,22 @@ left=$(jq --slurpfile m "$REPO_DIR/scripts/managed-hook-migrations.json" \
 export HOME="$HOME2_OLD"
 rm -rf "$TEST_HOME13B"
 
+# Seed the prior shipped handler independently of the migration registry.
+TEST_HOME_STOP_UPGRADE=$(mktemp -d -t claude-defaults-stopupgrade.XXXXXX)
+export HOME="$TEST_HOME_STOP_UPGRADE"
+mkdir -p "$HOME/.claude"
+jq --slurpfile previous "$REPO_DIR/tests/fixtures/stop-prompt-before-182.json" \
+  '{hooks: {Stop: .hooks.Stop}} | .hooks.Stop[0].hooks[0] = $previous[0]' \
+  "$REPO_DIR/settings.json" >"$HOME/.claude/settings.json" || fail_msg "#182: could not seed old prompt"
+for attempt in 1 2; do
+  bash "$REPO_DIR/scripts/install.sh" settings >/dev/null || fail_msg "#182: install $attempt failed"
+  jq -e --slurpfile defaults "$REPO_DIR/settings.json" \
+    '.hooks.Stop == $defaults[0].hooks.Stop' "$HOME/.claude/settings.json" >/dev/null ||
+    fail_msg "#182: install $attempt did not leave exactly the current Stop handlers"
+done
+export HOME="$HOME2_OLD"
+rm -rf "$TEST_HOME_STOP_UPGRADE"
+
 # #87-force: --force over a byte-identical file must still take the rewrite path
 # (backup + "merged settings"), never the content-aware skip, and must not
 # duplicate entries.
