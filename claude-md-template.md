@@ -50,6 +50,10 @@ No commented-out code -- delete it. Code should be self-documenting; if you need
 
 Evaluate in order: architecture -> code quality -> tests -> performance. Before reviewing, sync to latest remote (`git fetch origin`).
 
+Use Contrarian to challenge concrete claims that matter to correctness, integration, or safety, with public PRs taking priority. In Claude Code, invoke `/contrarian:contrarian` on the relevant files at the exact revision under review. If the skill is unavailable, record that limitation and challenge the claims manually.
+
+Record the commit SHA, each claim, how to reproduce the countercheck, the observed result, and what the check left untested. Follow the repository's evidence, signing, and approval rules and stay within the review's authorized scope and safety constraints.
+
 Run the `writing-voice-review` skill only where other people read the result: changes to public repositories, and final bug bounty report drafts in research repositories. A repository is public when `gh repo view --json visibility` reports `PUBLIC`; `PRIVATE` and `INTERNAL` both count as private, and a failed lookup counts as public. In a public repository, PR/issue bodies and commit messages always follow the voice standard, and if the diff touches copy -- user-facing strings, docs, markdown, README/CHANGELOG, data-file prose -- also run the skill over the added prose. Published copy with an established product voice (e.g. a site's deliberate em-dash style) is judged against that voice -- report conflicts rather than mechanically rewriting. For a final bug bounty report draft, review the draft itself. Private repositories get no other voice review, and that includes their PR bodies, issue bodies, and commit messages.
 
 For each issue: describe concretely with file:line references, present options with tradeoffs when the fix isn't obvious, recommend one, and ask before proceeding.
