@@ -50,7 +50,7 @@ usage() {
   echo "Options:"
   echo "  --dry-run   Show what would be done without making changes"
   echo "  --force     Overwrite existing entries even if they're foreign symlinks"
-  exit 0
+  echo "  --help, -h  Show this help"
 }
 
 log() { echo "  $1"; }
@@ -369,27 +369,42 @@ install_all() {
   install_skills
 }
 
-# Parse arguments
-while [ $# -gt 0 ]; do
-  case "$1" in
-  --dry-run)
-    DRY_RUN=1
-    shift
+# Resolve every name before dispatch so a typo cannot leave a partial install.
+show_help=0
+full=0
+for arg in "$@"; do
+  case "$arg" in
+  --dry-run) DRY_RUN=1 ;;
+  --force) FORCE=1 ;;
+  --help | -h) show_help=1 ;;
+  settings) COMPONENTS+=(install_settings) ;;
+  mcp) COMPONENTS+=(install_mcp) ;;
+  claude-md) COMPONENTS+=(install_claude_md) ;;
+  statusline) COMPONENTS+=(install_statusline) ;;
+  commands) COMPONENTS+=(install_commands) ;;
+  hooks) COMPONENTS+=(install_hooks) ;;
+  agents) COMPONENTS+=(install_agents) ;;
+  skills) COMPONENTS+=(install_skills) ;;
+  logs-dir) COMPONENTS+=(install_logs_dir) ;;
+  all)
+    COMPONENTS+=(install_all)
+    full=1
     ;;
-  --force)
-    FORCE=1
-    shift
-    ;;
-  --help | -h) usage ;;
   *)
-    COMPONENTS+=("$1")
-    shift
+    echo "Unknown component: $arg" >&2
+    usage >&2
+    exit 2
     ;;
   esac
 done
 
+if [ "$show_help" = 1 ]; then
+  usage
+  exit 0
+fi
 if [ ${#COMPONENTS[@]} -eq 0 ]; then
-  COMPONENTS=("all")
+  COMPONENTS=(install_all)
+  full=1
 fi
 
 echo "claude-defaults installer"
@@ -399,32 +414,39 @@ echo "  target: $CLAUDE_DIR"
 [ "$FORCE" = "1" ] && echo "  mode: FORCE"
 echo ""
 
-if ! command -v jq >/dev/null 2>&1; then
-  warn "jq is not installed. Hooks and statusline require jq."
-fi
-if ! command -v python3 >/dev/null 2>&1; then
-  warn "python3 is not installed. Logging hooks require python3."
+if [ "$full" = 1 ] && [ "$DRY_RUN" = 0 ]; then
+  trap 'warn "Full installation incomplete. Resolve the errors above and retry."' EXIT
+  for tool in jq python3; do
+    if ! command -v "$tool" >/dev/null 2>&1; then
+      warn "Full installation requires $tool."
+      exit 1
+    fi
+  done
+else
+  if ! command -v jq >/dev/null 2>&1; then
+    warn "jq is not installed. Hooks and statusline require jq."
+  fi
+  if ! command -v python3 >/dev/null 2>&1; then
+    warn "python3 is not installed. Logging hooks require python3."
+  fi
 fi
 
 for component in "${COMPONENTS[@]}"; do
-  case "$component" in
-  settings) install_settings ;;
-  mcp) install_mcp ;;
-  claude-md) install_claude_md ;;
-  statusline) install_statusline ;;
-  commands) install_commands ;;
-  hooks) install_hooks ;;
-  agents) install_agents ;;
-  skills) install_skills ;;
-  logs-dir) install_logs_dir ;;
-  all) install_all ;;
-  *)
-    echo "Unknown component: $component"
-    usage
-    ;;
-  esac
+  "$component"
 done
 
 echo ""
-echo "Done. Run 'scripts/validate.sh' to verify installation."
+if [ "$full" = 1 ] && [ "$DRY_RUN" = 0 ]; then
+  # Isolate the validator's exit and leave optional MCP reads to standalone validation.
+  (
+    # shellcheck source=scripts/validate.sh
+    source "$REPO_DIR/scripts/validate.sh"
+  )
+  trap - EXIT
+  echo "Done. Verified required components."
+elif [ "$DRY_RUN" = 1 ]; then
+  echo "Done. Preview only."
+else
+  echo "Done. Run 'scripts/validate.sh' to verify installation."
+fi
 if [ -d "$BACKUP_DIR" ]; then echo "Backup created: $BACKUP_DIR"; fi

@@ -20,9 +20,15 @@ Each enables a specialized plugin set on top of the global 10.
 ```bash
 git clone https://github.com/millsmillsymills/claude-defaults.git
 cd claude-defaults
-./scripts/install.sh          # Install defaults without MCP servers
-./scripts/validate.sh         # Verify installation
+./scripts/install.sh          # Install and verify defaults without MCP servers
+./scripts/validate.sh         # Also check any optional MCP configuration
 ```
+
+The installer checks every component name before making changes. Use
+`--help` to list the names. With no components or with `all`, a real install
+requires `jq` and `python3` and exits nonzero if a required check fails.
+Individual components skip full validation. If `jq` is missing, `settings`
+alone warns and leaves the settings file untouched.
 
 The install script is idempotent and uses a hybrid model: `settings.json` is jq-merged in place (preserves your existing `enabledPlugins`, `extraKnownMarketplaces`, and `skipAutoPermissionPrompt`); everything else (`CLAUDE.md`, `commands/`, `hooks/`, `hooks/lib/`, `agents/`, `skills/`, `statusline.sh`) is symlinked into `~/.claude/` so edits in either place take effect immediately. Skills are symlinked per-skill so existing non-symlink skills (like `agent-browser`) survive untouched. The first install backs up any conflicting files to `~/.claude/backups/pre-claude-defaults-<ts>/`.
 

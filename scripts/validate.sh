@@ -94,7 +94,7 @@ done
 for entry in "${EXPECTED_SYMLINKS[@]}"; do
   path="${entry%|*}"
   expected="${entry#*|}"
-  if [ -L "$path" ]; then
+  if [ -L "$path" ] && [ -f "$path" ]; then
     actual=$(readlink "$path")
     if [ "$actual" = "$expected" ]; then
       pass "$path -> $expected"
@@ -102,7 +102,7 @@ for entry in "${EXPECTED_SYMLINKS[@]}"; do
       fail "$path -> $actual (expected $expected)"
     fi
   else
-    fail "$path is not a symlink"
+    fail "$path is missing or does not link to a file"
   fi
 done
 # Skills: install symlinks each repo skill dir unless a real dir pre-exists,
@@ -140,21 +140,23 @@ for f in "${REPO_DIR}"/hooks/*.sh "${REPO_DIR}"/hooks/*.py; do
 done
 if [ -x "${CLAUDE_DIR}/statusline.sh" ]; then pass "statusline.sh executable"; else fail "statusline.sh not executable"; fi
 
-# MCP config
-echo "--- mcp ---"
-if [ -L "${HOME}/.mcp.json" ]; then
-  warn "Skipping optional symlinked MCP config; not managed by defaults"
-elif [ -f "${HOME}/.mcp.json" ]; then
-  if jq empty "${HOME}/.mcp.json" 2>/dev/null; then
-    pass "${HOME}/.mcp.json valid JSON"
+# Only standalone validation checks the user's optional MCP configuration.
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+  echo "--- mcp ---"
+  if [ -L "${HOME}/.mcp.json" ]; then
+    warn "Skipping optional symlinked MCP config; not managed by defaults"
+  elif [ -f "${HOME}/.mcp.json" ]; then
+    if jq empty "${HOME}/.mcp.json" 2>/dev/null; then
+      pass "${HOME}/.mcp.json valid JSON"
+    else
+      fail "${HOME}/.mcp.json invalid JSON"
+    fi
+    if grep -q "your-.*-here" "${HOME}/.mcp.json" 2>/dev/null; then
+      warn "${HOME}/.mcp.json contains placeholder values"
+    fi
   else
-    fail "${HOME}/.mcp.json invalid JSON"
+    pass "No optional MCP scaffold or config present; default install does not create one"
   fi
-  if grep -q "your-.*-here" "${HOME}/.mcp.json" 2>/dev/null; then
-    warn "${HOME}/.mcp.json contains placeholder values"
-  fi
-else
-  pass "No optional MCP scaffold or config present; default install does not create one"
 fi
 
 echo ""

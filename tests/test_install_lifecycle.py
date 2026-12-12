@@ -108,6 +108,73 @@ class InstallLifecycle(unittest.TestCase):
             self.assertEqual(after[key], prior, key)
         self.assertFalse(any(p.is_symlink() for p in self.claude.rglob("*")))
 
+    def test_validate_whole_request_before_writing(self):
+        self.content.symlink_to("../foreign")
+        self.settings.write_text("{}")
+        (self.repo / "scripts/statusline.sh").chmod(0o600)
+        before = snapshot(self.home), snapshot(self.repo)
+        requests = (
+            ("unknown",),
+            ("settings", "mcp", "typo"),
+            ("--force", "all", "typo"),
+            ("--dry-run", "commands", "--unsupported"),
+            ("--help", "bad"),
+            ("hooks", ""),
+        )
+        for args in requests:
+            with self.subTest(args=args):
+                self.script("install", *args, error="Unknown component")
+                self.assertEqual((snapshot(self.home), snapshot(self.repo)), before)
+        for args in (("-h",), ("all", "--help"), ("--dry-run", "--force", "all")):
+            with self.subTest(args=args):
+                output = self.script("install", *args)
+                self.assertIn("DRY-RUN" if "--dry-run" in args else "Usage:", output)
+                self.assertNotIn("validation", output)
+                self.assertEqual((snapshot(self.home), snapshot(self.repo)), before)
+
+    def test_incomplete_full_setup(self):
+        self.mcp.write_text("invalid optional config")
+        output = self.script("install", "claude-md")
+        self.assertNotIn("validation", output)
+        self.assertFalse(self.settings.exists())
+        output = self.script("install")
+        self.assertIn("PASSED", output)
+        self.assertNotIn("--- mcp ---", output)
+        self.assertEqual(self.mcp.read_text(), "invalid optional config")
+        self.script("validate", error=".mcp.json invalid JSON")
+        source = self.repo / "claude-md-template.md"
+        source.unlink()
+        output = self.script("install", "all", error="incomplete")
+        self.assertNotIn("Done.", output)
+        self.assertIn("CLAUDE.md", output)
+        source.write_text("restored")
+        self.assertIn("PASSED", self.script("install", "all"))
+
+    def test_missing_full_install_tools(self):
+        bin_dir = self.home / "tools"
+        bin_dir.mkdir()
+        for name in ("bash", "date", "dirname", "mkdir", "python3"):
+            command = shutil.which(name)
+            assert command
+            (bin_dir / name).symlink_to(command)
+        path = str(bin_dir)
+        before = snapshot(self.home), snapshot(self.repo)
+        output = self.script("install", "settings", path=path)
+        self.assertIn("cannot install settings", output)
+        for args in ((), ("all",), ("mcp", "all")):
+            with self.subTest(args=args):
+                output = self.script("install", *args, path=path, error="incomplete")
+                self.assertIn("jq", output)
+                self.assertNotIn("Done.", output)
+                self.assertEqual((snapshot(self.home), snapshot(self.repo)), before)
+        (bin_dir / "python3").unlink()
+        jq = shutil.which("jq")
+        assert jq
+        (bin_dir / "jq").symlink_to(jq)
+        output = self.script("install", "all", path=path, error="incomplete")
+        self.assertIn("python3", output)
+        self.assertFalse(self.settings.exists())
+
     def test_foreign_content_links(self):
         target = self.home / "original file"
         target.write_text("untouched\n")
@@ -150,6 +217,7 @@ class InstallLifecycle(unittest.TestCase):
         self.settings.symlink_to(target)
         before = snapshot(self.home)
         self.script("install", "settings")
+        self.assertIn("PASSED", self.script("install", "all"))
         self.script("validate")
         self.script("doctor")
         self.assertEqual(before, snapshot(self.home))
