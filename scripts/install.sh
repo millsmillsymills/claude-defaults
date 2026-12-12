@@ -131,8 +131,11 @@ install_symlink() {
     else
       rm -f "$dst"
     fi
-  elif [ -e "$dst" ]; then
+  elif [ -f "$dst" ]; then
     backup_existing "$dst"
+  elif [ -e "$dst" ]; then
+    warn "Expected a file or symlink at $dst. Move the existing entry manually."
+    return 1
   fi
   mkdir -p "$(dirname "$dst")"
   ln -s "$src" "$dst"
@@ -184,14 +187,19 @@ install_settings() {
     return
   fi
 
-  # Fresh install: merge against an empty document so the file lands in the same
-  # canonical (sorted/deduped) form a re-merge produces -- otherwise the first
-  # later re-run would rewrite it just to sort, defeating the no-op check below.
+  write_settings "$target" "$current"
+}
+
+# Keep cleanup local to this merge. A fixed sibling could be the target of
+# settings.json itself, even if its name looks like a scratch file.
+write_settings() (
+  local target="$1" current="$2" merged
+  merged=$(mktemp "$target.XXXXXXXX")
+  trap 'rm -f "$merged"' EXIT
   if [ -z "$current" ]; then
-    local empty="${target}.empty"
-    printf '{}' >"$empty"
-    merge_settings "$empty" "$target"
-    rm -f "$empty"
+    merge_settings - "$merged" <<<'{}'
+    mv "$merged" "$target"
+    trap - EXIT
     manifest_add "created ${target} $(file_sha256 "$target")"
     ok "settings -> $target"
     return
@@ -202,13 +210,11 @@ install_settings() {
     return 1
   fi
 
-  local merged="${target}.tmp"
   merge_settings "$current" "$merged"
 
   # Content-aware idempotency: a true no-op (merge byte-identical to current)
   # skips with no backup and no rewrite. --force always rewrites.
   if [ "$FORCE" != "1" ] && cmp -s "$merged" "$current"; then
-    rm -f "$merged"
     ok "$target (already up to date -- skipping)"
     return
   fi
@@ -228,8 +234,9 @@ install_settings() {
     backup_existing "$target"
   fi
   mv "$merged" "$target"
+  trap - EXIT
   ok "merged settings into $target"
-}
+)
 
 install_mcp() {
   log "--- mcp ---"

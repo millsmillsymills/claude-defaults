@@ -95,6 +95,7 @@ walk_backup() {
 
 # The suffix is a PID. It cannot order backups taken within the same second.
 LATEST_BACKUP=""
+backups=()
 [ ! -L "$CLAUDE_DIR" ] || hold "Unexpected directory link at $CLAUDE_DIR"
 for dir in backups hooks hooks/lib commands agents skills; do
   [ ! -L "$CLAUDE_DIR/$dir" ] || hold "Unexpected directory link at $CLAUDE_DIR/$dir"
@@ -102,11 +103,14 @@ done
 for backup in "$CLAUDE_DIR"/backups/pre-claude-defaults-*; do
   [ ! -L "$backup" ] || hold "Unexpected backup link at $backup"
   [ -d "$backup" ] || continue
+  [[ ${backup##*/} =~ ^pre-claude-defaults-[0-9]{8}-[0-9]{6}-[0-9]+$ ]] ||
+    hold "Unrecognized backup directory $backup"
+  backups+=("$backup")
   LATEST_BACKUP="$backup"
 done
 if [ -n "$LATEST_BACKUP" ]; then
-  for backup in "$CLAUDE_DIR"/backups/pre-claude-defaults-*; do
-    [ -d "$backup" ] && [ "$backup" != "$LATEST_BACKUP" ] || continue
+  for backup in "${backups[@]}"; do
+    [ "$backup" != "$LATEST_BACKUP" ] || continue
     if [ "${backup%-*}" = "${LATEST_BACKUP%-*}" ]; then
       hold "Cannot order $backup and $LATEST_BACKUP"
     fi
@@ -114,6 +118,20 @@ if [ -n "$LATEST_BACKUP" ]; then
   done
   walk_backup "$LATEST_BACKUP" check
 fi
+
+# Archive every consumed generation so the next uninstall cannot replay an
+# older snapshot. Move the newest last in case an earlier move fails.
+archive_backups() {
+  local archive backup
+  archive=$(mktemp -d "$CLAUDE_DIR/backups/restored-XXXXXXXX") ||
+    hold "Cannot create a backup archive"
+  for backup in "${backups[@]}"; do
+    mv "$backup" "$archive/" || hold "Failed to archive $backup in $archive"
+    [ ! -e "$backup" ] && [ -d "$archive/${backup##*/}" ] ||
+      hold "Cannot verify archive of $backup in $archive"
+  done
+  log "restored backups retained in $archive"
+}
 
 check_created() {
   local arg="$1" digest="$2"
@@ -223,6 +241,9 @@ if [ -n "$LATEST_BACKUP" ]; then
   fi
 fi
 process_manifest restore
+if [ "$DRY_RUN" != "1" ] && [ -n "$LATEST_BACKUP" ]; then
+  archive_backups
+fi
 if [ "$DRY_RUN" != "1" ] && [ -f "$MANIFEST" ]; then
   rm -f "$MANIFEST" || hold "Could not remove the processed manifest"
 fi

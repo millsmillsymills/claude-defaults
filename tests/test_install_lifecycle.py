@@ -172,6 +172,91 @@ class InstallLifecycle(unittest.TestCase):
         self.script("install", "settings", error="Expected a file")
         self.assertEqual(list(self.settings.iterdir()), [])
 
+    def test_settings_sibling_files(self):
+        for suffix in ("tmp", "empty"):
+            sibling = self.claude / f"settings.json.{suffix}"
+            sibling.write_text("unrelated")
+            sibling.chmod(0o640)
+        before = snapshot(self.home)
+        self.script("install", "settings")
+        self.script("install", "settings")
+        self.script("uninstall")
+        self.assertEqual(snapshot(self.home), before)
+
+    def test_link_to_settings_sibling(self):
+        self.script("install")
+        target = self.claude / "settings.json.tmp"
+        self.settings.rename(target)
+        self.settings.symlink_to(target.name)
+        self.script("validate")
+        before = snapshot(self.home)
+        self.script("install", "settings")
+        self.script("doctor")
+        self.script("validate")
+        self.assertEqual(snapshot(self.home), before)
+
+    def test_failed_merge_releases_only_scratch_files(self):
+        (self.repo / "settings.json").write_text("{broken")
+        for existing in (False, True):
+            with self.subTest(existing=existing):
+                if existing:
+                    self.settings.write_text("{}")
+                before = snapshot(self.home)
+                self.script("install", "settings", error="merge")
+                self.assertEqual(snapshot(self.home), before)
+
+    def test_content_directory(self):
+        self.content.mkdir()
+        before = snapshot(self.home)
+        self.script("install", "claude-md", error="Expected a file")
+        self.assertEqual(snapshot(self.home), before)
+
+    def test_completed_backups_do_not_replay(self):
+        self.content.write_text("previous install")
+        self.script("install", "claude-md")
+        other = self.backups / "other"
+        other.mkdir()
+        (other / "notes").write_text("unrelated")
+        before = snapshot(other)
+        self.script("uninstall")
+        self.assertEqual(self.content.read_text(), "previous install")
+        self.content.unlink()
+        self.script("install", "claude-md")
+        self.script("uninstall")
+        self.assertFalse(self.content.exists())
+        self.assertFalse(self.content.is_symlink())
+        saved = list(self.backups.rglob("CLAUDE.md"))
+        self.assertEqual(len(saved), 1)
+        self.assertEqual(saved[0].read_text(), "previous install")
+        self.assertEqual(snapshot(other), before)
+
+    def test_unrecognized_backup_directory(self):
+        self.content.write_text("previous install")
+        self.script("install", "claude-md")
+        (self.backups / "pre-claude-defaults-copy").mkdir()
+        before = snapshot(self.home)
+        self.script("uninstall", error="Unrecognized backup directory")
+        self.assertEqual(snapshot(self.home), before)
+
+    def test_failed_backup_retirement_stops(self):
+        self.content.write_text("prior")
+        self.script("install", "claude-md", "mcp")
+        original = next(self.backups.iterdir())
+        manifest = self.manifest.read_bytes()
+        fail = self.home / "mv"
+        fail.write_text("#!/bin/sh\nexit 55\n")
+        fail.chmod(0o700)
+        result = self.script(
+            "uninstall", path=f"{self.home}:{os.environ['PATH']}", error="manual"
+        )
+        self.assertIn("archive", result)
+        self.assertEqual((original / "CLAUDE.md").read_text(), "prior")
+        self.assertEqual(self.manifest.read_bytes(), manifest)
+        self.assertEqual(self.content.read_text(), "prior")
+        before = snapshot(self.home)
+        self.script("uninstall", error="manual")
+        self.assertEqual(snapshot(self.home), before)
+
     def test_collision_preserves_recovery_data(self):
         self.content.symlink_to("../prior")
         self.script("install", "claude-md", "mcp")
@@ -214,6 +299,9 @@ class InstallLifecycle(unittest.TestCase):
         omitted.unlink()
         self.script("uninstall")
         self.assertEqual(self.content.read_text(), "most recent")
+        copies = sorted(p.read_text() for p in self.backups.rglob("CLAUDE.md"))
+        self.assertEqual(copies, ["most recent", "older"])
+        self.assertFalse(list(self.backups.glob("pre-claude-defaults-*")))
 
     def test_unverified_creation_records(self):
         self.script("install", "claude-md", "mcp")

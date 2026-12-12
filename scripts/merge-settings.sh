@@ -47,6 +47,8 @@ merged_settings() {
 }
 
 merge_settings() {
-  merged_settings "$1" >"$2"
-  jq . <"$2" >/dev/null
+  if ! merged_settings "$1" >"$2" || ! jq -e 'type == "object"' <"$2" >/dev/null; then
+    echo "Cannot merge settings. Check the local settings and template." >&2
+    return 1
+  fi
 }

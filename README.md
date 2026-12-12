@@ -32,6 +32,9 @@ Validation accepts a settings link when the target passes the settings checks
 and a normal merge would leave it byte-for-byte unchanged. The installer backs
 up changed settings as a file. Uninstall restores saved content links with
 their original targets, but restores changed settings as a regular file.
+After a successful restore, uninstall moves the processed snapshots into a
+new `~/.claude/backups/restored-*` directory. You can still inspect them
+there. A later uninstall skips those snapshots.
 
 If uninstall reports a collision, uncertain backup order or a failed copy, stop.
 Keep the backup directories and `~/.claude/.claude-defaults-install.manifest`
