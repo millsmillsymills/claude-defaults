@@ -167,6 +167,17 @@ for invalid in '' '{"SYNTHETIC_PRIVATE_VALUE":' '{}' '{"hooks":[]}'; do
   printf '%s' "$invalid" >"$scratch/changed"
   expect_rejection merged "invalid input" "$scratch/changed" "invalid settings"
 done
+for invalid in +23 023 NaN Infinity -Infinity; do
+  jq -c . "$f" | sed "s/\"timeout\":23/\"timeout\":$invalid/" >"$scratch/changed"
+  expect_rejection merged "invalid input" "$scratch/changed" "malformed number"
+  expect_rejection template "invalid input" "$scratch/changed" "malformed number"
+done
+{
+  printf '{"SYNTHETIC_PRIVATE_VALUE":"\377",'
+  tail -c +2 "$f"
+} >"$scratch/changed"
+expect_rejection merged "invalid input" "$scratch/changed" "invalid UTF-8"
+expect_rejection template "invalid input" "$scratch/changed" "invalid UTF-8"
 cat settings.json "$f" >"$scratch/changed"
 expect_rejection merged "invalid input" "$scratch/changed" "multiple documents"
 jq '.hooks.Stop[0].hooks |= (to_entries | map(.key |= tostring) | from_entries)' \

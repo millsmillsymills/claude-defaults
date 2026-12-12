@@ -1,10 +1,26 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# jq accepts malformed numbers and replaces invalid UTF-8. Pass it only the bytes we checked.
+read_settings_json() {
+  python3 -I -S -c '
+import json
+import sys
+
+
+def invalid_number(_token: str) -> None:
+    raise ValueError("invalid JSON number")
+
+
+data = sys.stdin.buffer.read()
+json.loads(data.decode("utf-8"), parse_constant=invalid_number)
+sys.stdout.buffer.write(data)
+' 2>/dev/null <"$1"
+}
+
 check_managed_hooks() {
   local stage="$1" result
-  # Slurp once so a second valid document cannot hide an earlier failure.
-  if ! result=$(jq -sr -L tests/fixtures --arg stage "$stage" '
+  if ! result=$(read_settings_json "$2" | jq -r -L tests/fixtures --arg stage "$stage" '
     include "managed-hooks";
 
     def valid_group:
@@ -19,12 +35,12 @@ check_managed_hooks() {
       [.hooks | to_entries[] | .key as $event | .value[] as $group |
         $group.hooks[] | [$event, ($group.matcher // "*"), .]];
 
-    if length != 1 or (.[0] | valid_settings | not) then "invalid input"
-    elif .[0].disableAllHooks then "disabled"
-    elif (.[0].hooks | type != "object" or
+    if (valid_settings | not) then "invalid input"
+    elif .disableAllHooks then "disabled"
+    elif (.hooks | type != "object" or
         any(.[]; type != "array" or any(.[]; valid_group | not))) then "invalid input"
     else
-      (.[0] | registrations) as $actual |
+      registrations as $actual |
       expected_hooks as $required |
       [ $required | to_entries[] | . as $rule |
         select([$actual[] | select(. == $rule.value)] | length != 1) | .key
@@ -35,7 +51,7 @@ check_managed_hooks() {
       else "ok"
       end
     end
-  ' "$2" 2>/dev/null); then
+  ' 2>/dev/null); then
     result="invalid input"
   fi
   if [ "$result" != ok ]; then
