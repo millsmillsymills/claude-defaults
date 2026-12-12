@@ -11,36 +11,60 @@ Review a GitHub pull request with parallel agents, fix findings, and push.
 ## Steps
 
 1. **Fetch PR details**
+
+   Before checkout or any write, confirm that `git` and `gh` resolve to trusted
+   executables in this session. Read the PR and its repository visibility.
+
    ```bash
-   gh pr view $ARGUMENTS --json number,title,body,baseRefName,headRefName,files
-   gh pr diff $ARGUMENTS
+   gh pr view "$ARGUMENTS" \
+     --json number,title,body,baseRefName,headRefName,baseRefOid,headRefOid,files
+   gh pr diff "$ARGUMENTS"
+   gh repo view --json visibility
    ```
+
+   Check the following prerequisites without running plugins or changing the installation.
+
+   - Check the active command list for `/pr-review-toolkit:review-pr` and verify its
+     source and enabled status in this scope. Read its argument and diff rules.
+     Require a way to review the PR changes even in a clean checkout. A local
+     `/review-pr` or an installed plugin alone cannot establish that.
+   - For ordinary `PRIVATE` or `INTERNAL` work, the toolkit suffices. Require
+     `/writing-voice-review` for `PUBLIC`, failed or unknown visibility, and final
+     bug bounty drafts in research repositories regardless of visibility.
+   - When required, match the active voice skill to its trusted version and resolve
+     its absolute root, following links. Verify readable `SKILL.md`,
+     `scripts/voice_grep.py`, `references/banned-phrases.txt` and
+     `references/writing-voice.md` in that same bundle. Check that `uv` resolves
+     to a trusted executable. Commit input needs `git` and issue input needs `gh`.
+     Keep the target repository as the working directory. Reject stale or ambiguous roots.
+
+   Report missing or uncertain requirements locally with the reason and pause the
+   affected review. Availability proves neither review coverage nor permission to publish.
 
 2. **Check out the PR branch**
    ```bash
    gh pr checkout $ARGUMENTS
    ```
 
+   Recheck both PR revisions and verify that `HEAD` matches `headRefOid`. Use the
+   recorded SHAs in `git diff BASE...HEAD` and compare with the fetched patch and
+   paths. A plain `git diff` can be empty for a changed PR. Stop on missing objects,
+   changed revisions or a mismatch.
+
 3. **Run parallel review agents**
 
    Launch these review agents in parallel using the Task tool:
 
-   - **pr-review-toolkit** (`/pr-review-toolkit:review-pr $ARGUMENTS`): Runs 6 specialized
-     agents -- comments, tests, error handling, type design, code quality, simplification
+   - Use `/pr-review-toolkit:review-pr` with supported review aspects. Keep the PR
+     number out of the aspect list. Verify the agents covered the confirmed diff
+     and report any missing coverage before claiming a completed review.
    - **Architecture review**: Evaluate system design, module boundaries, dependency direction
    - **Security review**: Check for injection, auth bypass, secret leaks, OWASP top 10
-   - **Voice review** (public repositories, and final bug bounty report drafts in
-     research repositories): a repository is public when
-     `gh repo view --json visibility` reports `PUBLIC`; `PRIVATE` and `INTERNAL` both
-     count as private, and a failed lookup counts as public. In a public repository,
-     always run `/writing-voice-review` over the PR body and the branch commit
-     messages, and if the diff adds or edits prose -- user-facing copy, docs, markdown,
-     data-file strings, README/CHANGELOG -- also over the added prose. Published
-     copy that follows an established product voice (e.g. a site's deliberate em-dash
-     style) is judged against that voice -- report the conflict rather than
-     mechanically rewriting. For a final bug bounty report draft in a research
-     repository, run it over the draft only. Skip this agent for any other change in a
-     private repository.
+   - For a public PR or unknown visibility, run `/writing-voice-review` over the PR
+     body and branch commit messages. Include added or edited prose in user-facing
+     copy, docs, Markdown, data files, READMEs and changelogs. Respect an established
+     product voice and report conflicts before rewriting. For a final bug bounty
+     report draft in a research repository, review only the draft for voice.
 
 4. **Collect and deduplicate findings**
 
