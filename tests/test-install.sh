@@ -458,6 +458,8 @@ after=$(jq '[.hooks.PreToolUse[]?.hooks[]?] | length' "$TEST_HOME14/.claude/sett
 export HOME="$HOME2_OLD"
 rm -rf "$TEST_HOME14"
 
+python3 -IB tests/test_install_lifecycle.py || fail_msg "installer lifecycle"
+
 if [ "$fail" -eq 0 ]; then
   echo "test-install: PASS"
 else

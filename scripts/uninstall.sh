@@ -12,10 +12,6 @@ MANIFEST="${CLAUDE_DIR}/.claude-defaults-install.manifest"
 DRY_RUN=0
 [ "${1:-}" = "--dry-run" ] && DRY_RUN=1
 
-# Set when any restore step fails, so a partial restore is reported via a
-# non-zero exit instead of a stderr-only warning automation can't detect.
-RESTORE_FAILED=0
-
 log() { echo "  $1"; }
 ok() { echo "  OK: $1"; }
 warn() { echo "  WARN: $1" >&2; }
@@ -32,35 +28,172 @@ file_sha256() {
   fi
 }
 
-# Find latest backup (timestamped names sort lexically, newest last)
-LATEST_BACKUP=$(find "${CLAUDE_DIR}/backups" -maxdepth 1 -type d -name 'pre-claude-defaults-*' 2>/dev/null | sort | tail -n1 || true)
+# shellcheck source=scripts/merge-settings.sh
+source "$REPO_DIR/scripts/merge-settings.sh"
+
+hold() {
+  warn "$1. Keep backups and manifest for manual recovery."
+  exit 1
+}
+
+managed_link() {
+  local path="$1" rel
+  rel="${path#"$CLAUDE_DIR"/}"
+  case "$rel" in
+  settings.json) return 1 ;;
+  CLAUDE.md) rel=claude-md-template.md ;;
+  statusline.sh) rel=scripts/statusline.sh ;;
+  esac
+  [ -L "$path" ] && [ "$(readlink "$path")" = "$REPO_DIR/$rel" ]
+}
+
+check_destination() {
+  local src="$1" dst="$2"
+  if [ ! -e "$dst" ] && [ ! -L "$dst" ]; then return 0; fi
+  if managed_link "$dst"; then return 0; fi
+  if [ "$dst" = "$CLAUDE_DIR/settings.json" ] && [ -f "$dst" ] && [ ! -L "$dst" ]; then
+    if merged_settings "$src" | cmp -s - "$dst"; then return 0; fi
+  fi
+  hold "Restore would overwrite $dst"
+}
+
+restore_entry() {
+  local src="$1" dst="$2"
+  mkdir -p "$(dirname "$dst")" || hold "Failed to create parent of $dst"
+  cp -pPR "$src" "$dst" || hold "Failed to restore $dst"
+  if [ -L "$src" ]; then
+    [ -L "$dst" ] && [ "$(readlink "$src")" = "$(readlink "$dst")" ] ||
+      hold "Restored link differs at $dst"
+  else
+    cmp -s "$src" "$dst" || hold "Restored file differs at $dst"
+  fi
+  log "restored: $dst"
+}
+
+check_older_entry() {
+  local backup="$1" rel="$2"
+  if [ ! -f "$LATEST_BACKUP/$rel" ] && [ ! -L "$LATEST_BACKUP/$rel" ]; then
+    hold "Latest backup omits $rel from $backup"
+  fi
+}
+
+walk_backup() {
+  local backup="$1" phase="$2" src rel dst
+  find "$backup" \( -type f -o -type l \) -print0 |
+    while IFS= read -r -d '' src; do
+      rel="${src#"$backup"/}"
+      # The legacy manifest restores the home-level MCP file separately.
+      [ "$rel" != mcp.json ] || continue
+      dst="$CLAUDE_DIR/$rel"
+      case "$phase" in
+      older) check_older_entry "$backup" "$rel" ;;
+      check) check_destination "$src" "$dst" ;;
+      restore) restore_entry "$src" "$dst" ;;
+      esac
+    done || hold "Incomplete $phase pass over $backup"
+}
+
+# The suffix is a PID. It cannot order backups taken within the same second.
+LATEST_BACKUP=""
+[ ! -L "$CLAUDE_DIR" ] || hold "Unexpected directory link at $CLAUDE_DIR"
+for dir in backups hooks hooks/lib commands agents skills; do
+  [ ! -L "$CLAUDE_DIR/$dir" ] || hold "Unexpected directory link at $CLAUDE_DIR/$dir"
+done
+for backup in "$CLAUDE_DIR"/backups/pre-claude-defaults-*; do
+  [ ! -L "$backup" ] || hold "Unexpected backup link at $backup"
+  [ -d "$backup" ] || continue
+  LATEST_BACKUP="$backup"
+done
+if [ -n "$LATEST_BACKUP" ]; then
+  for backup in "$CLAUDE_DIR"/backups/pre-claude-defaults-*; do
+    [ -d "$backup" ] && [ "$backup" != "$LATEST_BACKUP" ] || continue
+    if [ "${backup%-*}" = "${LATEST_BACKUP%-*}" ]; then
+      hold "Cannot order $backup and $LATEST_BACKUP"
+    fi
+    walk_backup "$backup" older
+  done
+  walk_backup "$LATEST_BACKUP" check
+fi
+
+check_created() {
+  local arg="$1" digest="$2"
+  case "$arg" in
+  "$CLAUDE_DIR/settings.json")
+    if [ -n "$LATEST_BACKUP" ] && [ -f "$LATEST_BACKUP/settings.json" ]; then
+      hold "Both a creation record and backup exist for $arg"
+    fi
+    ;;
+  "$HOME/.mcp.json") ;;
+  *) hold "Unexpected creation record in $MANIFEST" ;;
+  esac
+  [[ $digest =~ ^[[:xdigit:]]{64}$ ]] || hold "Missing or invalid checksum for $arg"
+}
+
+remove_created() {
+  local arg="$1" digest="$2" current
+  [ -f "$arg" ] && [ ! -L "$arg" ] || return 0
+  current=$(file_sha256 "$arg") || hold "Cannot checksum $arg"
+  [ -n "$current" ] || hold "No checksum tool available for $arg"
+  if [ "$current" != "$digest" ]; then
+    warn "kept (edited since install): $arg"
+  elif [ "$DRY_RUN" = "1" ]; then
+    dry "remove install-created file $arg"
+  else
+    rm -f "$arg" || hold "Failed to remove $arg"
+    ok "removed (created by install): $arg"
+  fi
+}
+
+restore_mcp() {
+  local src="$1" phase="$2" dst="$HOME/.mcp.json"
+  if [ ! -f "$src" ] || [ -L "$src" ] || [ -e "$dst" ] || [ -L "$dst" ]; then
+    hold "Cannot safely restore $src to $dst"
+  fi
+  if [ "$phase" = check ]; then return 0; fi
+  if [ "$DRY_RUN" = "1" ]; then
+    dry "restore $src -> $dst"
+  else
+    cp -p "$src" "$dst" || hold "Failed to restore $dst"
+  fi
+}
+
+manifest_record() {
+  local phase="$1" record="$2" value
+  value="${record#* }"
+  case "$record" in
+  "created "*)
+    # Only the final space separates the digest. A path may contain repeated spaces.
+    check_created "${value% *}" "${value##* }"
+    if [ "$phase" = restore ]; then remove_created "${value% *}" "${value##* }"; fi
+    ;;
+  "wassymlink "* | "mcpsymlink "*)
+    if [ "$phase" = restore ]; then warn "Original link not recreated: $value"; fi
+    ;;
+  "mcpbackup "*)
+    restore_mcp "$value" "$phase"
+    ;;
+  "") ;;
+  *) hold "Unrecognized record in $MANIFEST" ;;
+  esac
+}
+
+process_manifest() {
+  local phase="$1" record
+  [ ! -L "$MANIFEST" ] || hold "Unexpected manifest link"
+  [ -e "$MANIFEST" ] || return 0
+  [ -f "$MANIFEST" ] && [ -r "$MANIFEST" ] || hold "Cannot read manifest $MANIFEST"
+  while IFS= read -r record || [ -n "$record" ]; do
+    manifest_record "$phase" "$record"
+  done <"$MANIFEST"
+}
+
+process_manifest check
 echo "claude-defaults uninstaller"
 echo "  repo: $REPO_DIR"
 echo "  target: $CLAUDE_DIR"
 [ -n "$LATEST_BACKUP" ] && echo "  restore from: $LATEST_BACKUP" || echo "  no backup found"
 [ "$DRY_RUN" = "1" ] && echo "  mode: DRY RUN"
 echo ""
-
-remove_symlink_if_ours() {
-  local path="$1"
-  if [ -L "$path" ]; then
-    local target
-    target=$(readlink "$path")
-    case "$target" in
-    "${REPO_DIR}"/*)
-      if [ "$DRY_RUN" = "1" ]; then
-        dry "remove symlink $path -> $target"
-      else
-        rm "$path"
-        ok "removed: $path"
-      fi
-      ;;
-    *)
-      warn "symlink $path points to $target (not ours) — leaving"
-      ;;
-    esac
-  fi
-}
 
 # Remove all per-file symlinks that point into our repo
 for path in \
@@ -73,99 +206,24 @@ for path in \
   "${CLAUDE_DIR}"/agents/*.md \
   "${CLAUDE_DIR}"/skills/*; do
   [ -e "$path" ] || [ -L "$path" ] || continue
-  remove_symlink_if_ours "$path"
+  managed_link "$path" || continue
+  if [ "$DRY_RUN" = "1" ]; then
+    dry "remove symlink $path"
+  else
+    rm "$path" || hold "Failed to remove $path"
+    ok "removed: $path"
+  fi
 done
 
-# Restore from latest backup (overlays its files back into ~/.claude/)
-if [ -n "$LATEST_BACKUP" ] && [ -d "$LATEST_BACKUP" ]; then
+if [ -n "$LATEST_BACKUP" ]; then
   if [ "$DRY_RUN" = "1" ]; then
     dry "restore files from $LATEST_BACKUP into $CLAUDE_DIR"
   else
-    # Walk the backup, copy each file back to its corresponding location.
-    # We only restore files that were explicitly backed up by install.
-    #
-    # Process substitution (not a pipe) keeps the loop body in the current
-    # shell so `set -euo pipefail` propagates; a cp failure is observable
-    # here instead of being swallowed in a pipe subshell.
-    #
-    # mcp.json at the snapshot root is the home-dir ~/.mcp.json backup, not
-    # a ~/.claude/ file. Restoring it via this loop would land a stray
-    # ~/.claude/mcp.json that never existed. The manifest's `mcpbackup`
-    # entry restores it to the correct ~/.mcp.json, so skip it here.
-    while IFS= read -r -d '' rel; do
-      rel="${rel#./}"
-      [ "$rel" = "mcp.json" ] && continue
-      src="${LATEST_BACKUP}/${rel}"
-      dst="${CLAUDE_DIR}/${rel}"
-      mkdir -p "$(dirname "$dst")"
-      if cp -p "$src" "$dst"; then
-        log "restored: $dst"
-      else
-        warn "failed to restore $dst — partial restore"
-        RESTORE_FAILED=1
-      fi
-    done < <(cd "$LATEST_BACKUP" && find . -type f -print0)
+    walk_backup "$LATEST_BACKUP" restore
   fi
 fi
-
-# Reverse fresh creations and home-dir overwrites recorded at install time.
-# The backup snapshot above only covers files that lived under ~/.claude and
-# already existed; the manifest covers files install created from nothing
-# (settings.json, ~/.mcp.json) and ~/.mcp.json overwrites it backed up.
-if [ -f "$MANIFEST" ]; then
-  while read -r action arg extra; do
-    [ -n "${action:-}" ] || continue
-    case "$action" in
-    created)
-      # `extra` is the sha256 install recorded for the file's original
-      # content (empty for manifests written before checksums existed).
-      # If the file's current content no longer matches, the user has
-      # edited it post-install; leave it in place rather than delete.
-      if [ -f "$arg" ] && [ ! -L "$arg" ]; then
-        current=""
-        [ -n "$extra" ] && current=$(file_sha256 "$arg")
-        if [ -n "$extra" ] && [ -n "$current" ] && [ "$current" != "$extra" ]; then
-          warn "kept (edited since install): $arg"
-        elif [ "$DRY_RUN" = "1" ]; then
-          dry "remove install-created file $arg"
-        else
-          rm -f "$arg"
-          ok "removed (created by install): $arg"
-        fi
-      fi
-      ;;
-    wassymlink)
-      # install resolved a symlinked settings.json and backed up its
-      # content; the restore above wrote a plain file where a symlink
-      # was. Recreating the link is out of scope — just warn.
-      warn "restored $arg as a regular file; it was originally a symlink to ${extra:-?} (link not recreated)"
-      ;;
-    mcpsymlink)
-      # install replaced a symlinked ~/.mcp.json with a real file (so a jq
-      # write wouldn't clobber the link's target). Any backed-up content is
-      # restored by the mcpbackup entry; recreating the link is out of scope.
-      warn "$arg was originally a symlink to ${extra:-?}; install replaced it with a real file (link not recreated)"
-      ;;
-    mcpbackup)
-      if [ -f "$arg" ]; then
-        if [ "$DRY_RUN" = "1" ]; then
-          dry "restore $arg -> ${HOME}/.mcp.json"
-        elif cp -p "$arg" "${HOME}/.mcp.json"; then
-          ok "restored: ${HOME}/.mcp.json"
-        else
-          warn "failed to restore ${HOME}/.mcp.json — partial restore"
-          RESTORE_FAILED=1
-        fi
-      fi
-      ;;
-    esac
-  done <"$MANIFEST"
-  [ "$DRY_RUN" = "1" ] || rm -f "$MANIFEST"
-fi
-
-echo ""
-if [ "$RESTORE_FAILED" = "1" ]; then
-  echo "Done with errors: one or more files could not be restored (see WARN above)." >&2
-  exit 1
+process_manifest restore
+if [ "$DRY_RUN" != "1" ] && [ -f "$MANIFEST" ]; then
+  rm -f "$MANIFEST" || hold "Could not remove the processed manifest"
 fi
 echo "Done."

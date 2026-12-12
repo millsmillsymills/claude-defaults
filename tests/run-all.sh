@@ -16,6 +16,7 @@ TESTS=(
   tests/test-public-review-gate.sh
   tests/test-hook-resilience.sh
   tests/test-install.sh
+  tests/test-install-dry-run.sh
   tests/test-private-install.sh
   tests/test-doctor.sh
   tests/test-statusline.sh

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-set -uo pipefail
+set -euo pipefail
 
 # Verify claude-defaults installation.
 # Checks expected symlinks, real files, log directory, executability.
@@ -32,12 +32,19 @@ echo "--- tools ---"
 if command -v jq >/dev/null 2>&1; then pass "jq installed"; else fail "jq not installed"; fi
 if command -v python3 >/dev/null 2>&1; then pass "python3 installed"; else fail "python3 not installed"; fi
 
-# settings.json: real file, valid JSON, has hooks
+# A settings link is valid only when a normal install would preserve it.
 echo "--- settings ---"
-if [ -L "${CLAUDE_DIR}/settings.json" ]; then
-  fail "${CLAUDE_DIR}/settings.json is a symlink (should be a real file from jq-merge)"
-elif [ -f "${CLAUDE_DIR}/settings.json" ]; then
-  pass "${CLAUDE_DIR}/settings.json is a real file"
+settings="$CLAUDE_DIR/settings.json"
+if [ -f "$settings" ]; then
+  if [ -L "$settings" ]; then
+    # shellcheck source=scripts/merge-settings.sh
+    source "$REPO_DIR/scripts/merge-settings.sh"
+    if merged_settings "$settings" | cmp -s - "$settings"; then
+      pass "settings.json link points to unchanged merged settings"
+    else
+      fail "settings.json link target differs from the expected merge"
+    fi
+  fi
   if python3 -m json.tool <"${CLAUDE_DIR}/settings.json" >/dev/null 2>&1; then
     pass "settings.json is valid JSON"
   else
@@ -53,7 +60,7 @@ elif [ -f "${CLAUDE_DIR}/settings.json" ]; then
         ($ARGS.positional) as $events |
         [ $events[] as $e | (.hooks[$e] // [])[]?.hooks[]?.command ]
         | .[] | select(. != null)
-    ' --args "${HOOK_EVENTS[@]}" <"${CLAUDE_DIR}/settings.json" 2>/dev/null)
+    ' --args "${HOOK_EVENTS[@]}" <"${CLAUDE_DIR}/settings.json" 2>/dev/null) || wired=""
   # run-hook.sh is load-bearing: every command hook is invoked through it, so a
   # missing wrapper silently breaks all of them. Check it explicitly alongside
   # the security/logging hooks it dispatches. The hook name appears as a bare

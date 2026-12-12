@@ -28,6 +28,16 @@ The install script is idempotent and uses a hybrid model: `settings.json` is jq-
 
 Use `--dry-run` to preview changes, `--force` to overwrite foreign symlinks, or pass specific components (`settings`, `mcp`, `claude-md`, `statusline`, `commands`, `hooks`, `agents`, `skills`, `logs-dir`). During upgrades, an exact match removes only the installer-managed handler inside a hook group; custom sibling handlers and their order are preserved. Run `./scripts/uninstall.sh` to reverse the install (removes our symlinks, restores latest backup).
 
+Validation accepts a settings link when the target passes the settings checks
+and a normal merge would leave it byte-for-byte unchanged. The installer backs
+up changed settings as a file. Uninstall restores saved content links with
+their original targets, but restores changed settings as a regular file.
+
+If uninstall reports a collision, uncertain backup order or a failed copy, stop.
+Keep the backup directories and `~/.claude/.claude-defaults-install.manifest`
+for manual recovery. Compare the reported path with the backup before replacing
+anything. Some links may already have been removed when a copy fails.
+
 For manual setup or selective installation, see the sections below.
 
 ## Shell Setup
