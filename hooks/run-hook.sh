@@ -145,7 +145,7 @@ if [ "$fail_closed" = 1 ]; then
   fi
 
   # Job control gives the guard its own process group, so a timeout can stop
-  # anything it started (git, gh, curl), not just the interpreter.
+  # anything it started (git, gh, network clients), not just the interpreter.
   set -m
   "$interp" "$target" "$@" <"$tmpd/in" >"$tmpd/out" 2>"$tmpd/err" &
   pid=$!
