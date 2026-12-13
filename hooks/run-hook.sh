@@ -23,7 +23,7 @@ CLAUDE_DIR="${HOME}/.claude"
 # Hooks whose absence leaves the user UNPROTECTED. The deny-list in settings.json
 # only backstops the rm-rf/sudo classes; these guard dd/mkfs/fdisk/fork-bomb/
 # chmod-777/force-push and secret exposure too.
-SECURITY_HOOKS=" safety-block.py block-rm-rf.py block-push-main.py block-research-env-clobber.py gate-public-review.sh secret-exposure-guard.py "
+SECURITY_HOOKS=" safety-block.py block-rm-rf.py block-push-main.py block-research-env-clobber.py gate-public-review.sh secret-exposure-guard.py secret-gap-guard.py "
 
 # Record a durable diagnostic (fixed category only, never payloads) when its
 # private destination can be verified by the no-follow writer.
