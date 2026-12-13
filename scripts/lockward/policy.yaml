@@ -1,0 +1,21 @@
+# Lockward user-scope policy for a claude-defaults install.
+# check.sh copies this to <user config dir>/lockward/policy.yaml when none
+# exists there. Every rule keeps Lockward's built-in default.
+version: 1
+
+# LW003 (hook-executes-network) fires on hooks whose scripts only name
+# network tools as strings to deny or detect. An exception covers the whole
+# entry id, so a real network call added to one of these hooks would be
+# hidden from LW003; the pinned file hash still fails verify on that change.
+# The ids are positions in ~/.claude/settings.json: re-check them when the
+# PreToolUse order changes.
+exceptions:
+  - rule: LW003
+    id: hook:claude-code:.claude/settings.json#PreToolUse/1/0
+    reason: secret-exposure-guard.py and hooks/lib/hookc.toml list curl, rsync and scp as patterns to deny; neither runs them
+  - rule: LW003
+    id: hook:claude-code:.claude/settings.json#PreToolUse/2/0
+    reason: same guard and hookc.toml as PreToolUse/1/0, file-path entry
+  - rule: LW003
+    id: hook:claude-code:.claude/settings.json#PreToolUse/4/0
+    reason: block-research-env-clobber.py lists rsync and curl as commands to block; it never runs them

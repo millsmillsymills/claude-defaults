@@ -10,6 +10,7 @@ TESTS=(
   tests/test-truncate.sh
   tests/test-hooks.sh
   tests/test-hookc-gate.sh
+  tests/test-lockward-pin.sh
   tests/test-metadata-logging.sh
   tests/test-cmdscan.sh
   tests/test-guard-hooks.sh
