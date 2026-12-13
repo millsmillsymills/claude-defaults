@@ -412,7 +412,7 @@ def compare_pins(old: dict, new: dict) -> list[dict]:
                 "field": "definition",
                 "rule": "changed-since-pin",
                 "detail": detail,
-                "text": (new.get(key) or old.get(key))[:16],
+                "text": (new[key] if key in new else old[key])[:16],
             }
         )
     return findings
