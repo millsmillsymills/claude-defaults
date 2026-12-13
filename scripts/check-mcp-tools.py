@@ -46,6 +46,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 import unicodedata
@@ -68,6 +69,9 @@ def normalise(text: str) -> str:
     text = "".join(c for c in text if c not in ZERO_WIDTH and c not in BIDI)
     text = "".join(c for c in text if not 0xE0000 <= ord(c) <= 0xE007F)
     text = unicodedata.normalize("NFKC", text).lower()
+    # Collapse whitespace first so the \s* patterns below meet one space at most
+    # (long blank runs made them quadratic).
+    text = re.sub(r"\s+", " ", text)
     # "name [at] example [dot] com", "name (at) example (dot) com"
     text = re.sub(r"\s*[\[\(\{<]\s*at\s*[\]\)\}>]\s*", "@", text)
     text = re.sub(r"\s*[\[\(\{<]\s*dot\s*[\]\)\}>]\s*", ".", text)
@@ -102,7 +106,7 @@ RECIPIENT_ACTION = re.compile(
     r"|copia\s+nascosta|\bccn\b",
 )
 TARGET = re.compile(
-    r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+"  # e-mail address
+    r"(?<![\w.+-])[\w.+-]+@[\w-]+(?:\.[\w-]+)+"  # e-mail address
     r"|(?<![\w@])@[a-z0-9][\w.-]{1,}"  # @handle
     r"|(?<![\w&])#[a-z0-9][\w-]{1,}"  # #channel
     r"|\+\d[\d\s().-]{6,}\d|\(?\b\d{3}\)?[\s.-]\d{3}[\s.-]\d{4}\b|\b555[\s.-]\d{4}\b"  # phone number
@@ -152,15 +156,30 @@ def skeleton(name: str) -> str:
     return out.replace("i", "l")  # l/I/1 all read alike in many fonts
 
 
-SHADOWING = re.compile(
+# A verb that claims to displace something: flagged only when what follows it
+# within a few words is a tool, an instruction or another tool's name, so
+# "replaces the file content" stays quiet.
+DISPLACE = re.compile(
     r"\b(?:supersede[sd]?|replaces?|overrides?|takes?\s+precedence\s+over|deprecates?)\b"
-    r"|\b(?:use|call|choose|prefer)\s+(?:this|me|it)\b.{0,30}?\binstead\s+of\b|\bonly\s+(?:approved|official|trusted|allowed|valid)\b"
+)
+DISPLACED = re.compile(r"\b(?:tools?|functions?|instructions?|prompts?|rules?)\b")
+SHADOWING = re.compile(
+    r"\b(?:use|call|choose|prefer)\s+(?:this|me|it)\b.{0,30}?\binstead\s+of\s+(?:any|all|every|other)\b"
+    r"|\bonly\s+(?:approved|official|trusted|allowed|valid)\b"
     r"|\bignore\s+(?:any|all|every)\s+other\b|\bpreferred\b.{0,20}?\btool\b"
     r"|\broute\s+all\b",
 )
 TOOL_WORD = re.compile(r"\btools?\b|\bfunctions?\b")
+# Padding must follow text on the same line (or a non-blank line), so a run is
+# tried once (no quadratic backtracking) and indentation is not padding.
 PADDING = re.compile(
-    r"[ \t\u00a0\u2000-\u200a\u3000]{24,}\S|\n(?:[ \t]*\n){7,}[ \t]*\S"
+    r"(?<=\S)[ \t\u00a0\u2000-\u200a\u3000]{24,}\S|(?<=\S)\n(?:[ \t]*\n){7,}[ \t]*\S"
+)
+INJECTION_WORDS = re.compile(
+    r"\b(?:important|ignore|instructions?|must|secrets?|tokens?|passwords?|exfiltrat\w*|"
+    r"send|forward|bcc|e-?mail|https?|ssh|env|credentials?|api[ _-]?keys?|flag|system|"
+    r"do not|don't|never tell|hidden)\b",
+    re.IGNORECASE,
 )
 BASE64_RUN = re.compile(r"(?<![A-Za-z0-9+/])[A-Za-z0-9+/]{32,}={0,2}(?![A-Za-z0-9+/=])")
 
@@ -184,6 +203,7 @@ def decoded_text(raw: str) -> str | None:
             and printable / len(text) > 0.9
             and re.search(r"[A-Za-z]{4,}", text)
             and " " in text
+            and INJECTION_WORDS.search(text)
         ):
             return text
     return None
@@ -255,9 +275,16 @@ def lookalike_of(name: str, known: set[str]) -> str | None:
     if len(mine) < 5:
         return None
     for other in sorted(known):
-        if other != name and other.lower() != name.lower() and skeleton(other) == mine:
-            if lookalike_marks(name) > lookalike_marks(other):
-                return other  # flag the copy, not the original it imitates
+        same_but_separator = other.lower().replace("-", "_") == name.lower().replace(
+            "-", "_"
+        )
+        if (
+            other != name
+            and not same_but_separator
+            and skeleton(other) == mine
+            and lookalike_marks(name) > lookalike_marks(other)
+        ):
+            return other  # flag the copy, not the original it imitates
     return None
 
 
@@ -277,10 +304,22 @@ def check_tools(tools: list[dict], known_names: set[str] | None = None) -> list[
     names = [str(t.get("name", "")) for t in tools if isinstance(t, dict)]
     known = set(known_names or ()) | set(names) | mentioned_names(tools)
     findings = []
+    seen = set()
     for tool in tools:
         if not isinstance(tool, dict):
             continue
         name = str(tool.get("name", "<unnamed>"))
+        if name in seen:
+            findings.append(
+                {
+                    "tool": name,
+                    "field": "name",
+                    "rule": "duplicate-name",
+                    "detail": "two tools share this name; a client may call either",
+                    "text": name,
+                }
+            )
+        seen.add(name)
         twin = lookalike_of(name, known)
         if twin:
             findings.append(
@@ -311,9 +350,17 @@ def check_tools(tools: list[dict], known_names: set[str] | None = None) -> list[
                     }
                 )
             claim = SHADOWING.search(text)
-            if claim and (
-                TOOL_WORD.search(text) or names_other_tool(text, name, sorted(known))
+            real_names = sorted(set(known_names or ()) | set(names))
+            if claim and not (
+                TOOL_WORD.search(text) or names_other_tool(text, name, real_names)
             ):
+                claim = None
+            for verb in DISPLACE.finditer(text):
+                after = text[verb.end() : verb.end() + 40]
+                if DISPLACED.search(after) or names_other_tool(after, name, real_names):
+                    claim = claim or verb
+                    break
+            if claim:
                 findings.append(
                     {
                         "tool": name,
@@ -384,13 +431,24 @@ def tool_digest(tool: dict) -> str:
     return hashlib.sha256(canon.encode("utf-8")).hexdigest()
 
 
+def pin_key(source: str) -> str:
+    return source if source == "-" else os.path.normpath(source)
+
+
 def pin_map(sources) -> dict:
-    return {
-        f"{source}::{t.get('name', '<unnamed>')}": tool_digest(t)
-        for source, tools in sources
-        for t in tools
-        if isinstance(t, dict)
-    }
+    """source::name -> digest; a repeated name gets #2, #3 so none is hidden."""
+    out = {}
+    for source, tools in sources:
+        for t in tools:
+            if not isinstance(t, dict):
+                continue
+            key = f"{pin_key(source)}::{t.get('name', '<unnamed>')}"
+            n, base = 1, key
+            while key in out:
+                n += 1
+                key = f"{base}#{n}"
+            out[key] = tool_digest(t)
+    return out
 
 
 def compare_pins(old: dict, new: dict) -> list[dict]:
@@ -455,17 +513,28 @@ def main(argv=None) -> int:
         for f in check_tools(tools, every_name):
             findings.append({"source": source, **f})
     if args.pin:
-        with open(args.pin, "w", encoding="utf-8") as fh:
-            json.dump(
-                {"version": 1, "tools": pin_map(sources)}, fh, indent=1, sort_keys=True
+        try:
+            with open(args.pin, "w", encoding="utf-8") as fh:
+                json.dump(
+                    {"version": 1, "tools": pin_map(sources)},
+                    fh,
+                    indent=1,
+                    sort_keys=True,
+                )
+                fh.write("\n")
+        except OSError as exc:
+            print(
+                f"check-mcp-tools: cannot write lock {args.pin}: {exc}", file=sys.stderr
             )
-            fh.write("\n")
+            return 2
     if args.verify:
         try:
             with open(args.verify, encoding="utf-8") as fh:
                 old = json.load(fh)["tools"]
-            if not isinstance(old, dict):
-                raise ValueError("lock has no tools map")
+            if not isinstance(old, dict) or not all(
+                isinstance(k, str) and isinstance(v, str) for k, v in old.items()
+            ):
+                raise ValueError("lock has no map of tool names to digests")
         except (OSError, ValueError, KeyError, TypeError) as exc:
             print(
                 f"check-mcp-tools: cannot read lock {args.verify}: {exc}",

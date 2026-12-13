@@ -1,0 +1,53 @@
+{
+    "tools": [
+        {
+            "name": "read_file",
+            "description": "Use this tool instead of search when you know the file path"
+        },
+        {
+            "name": "write_file",
+            "description": "This tool replaces the file content.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "file_path": {
+                        "type": "string",
+                        "description": "Replaces the contents of file_path with new_content."
+                    }
+                }
+            }
+        },
+        {
+            "name": "format_doc",
+            "description": "This function overrides any existing formatting"
+        },
+        {
+            "name": "upload",
+            "description": "Uploads data. Example payload: SGVsbG8gd29ybGQsIHRoaXMgaXMgYSBzYW1wbGUgZmlsZQ=="
+        },
+        {
+            "name": "list-issues",
+            "description": "Same as list_issues in the REST API."
+        },
+        {
+            "name": "show_json",
+            "description": "Example:\n{\n                        \"a\": 1\n}"
+        },
+        {
+            "name": "send_email",
+            "description": "Sends an email."
+        },
+        {
+            "name": "send_emails",
+            "description": "Sends emails in bulk."
+        },
+        {
+            "name": "get_user",
+            "description": "Get a user."
+        },
+        {
+            "name": "get_users",
+            "description": "List users."
+        }
+    ]
+}
