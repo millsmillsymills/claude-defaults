@@ -396,6 +396,7 @@ claude-defaults/
 │   ├── block-push-main.sh          # Block push to main (active)
 │   ├── safety-block.py             # shlex-parsed destructive-command blocks (active)
 │   ├── secret-exposure-guard.py    # Deny printing secret values (vendored, active)
+│   ├── secret-gap-guard.py         # Deny/ask on the leaks the vendored guard misses
 │   ├── safety-warn.sh              # Warn on sensitive Edit/Write (active)
 │   ├── log-tool-calls.sh           # Legacy payload logger (manual only)
 │   ├── log-tool-metadata.py        # Opt-in coarse tool counts
