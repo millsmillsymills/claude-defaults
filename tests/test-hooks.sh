@@ -432,12 +432,15 @@ rc=$?
 hooks/block-rm-rf.py <<<'{"tool_input":{"command":"ls -la"}}'
 rc=$?
 [ "$rc" -eq 0 ] || fail_msg "block-rm-rf.py regression: blocked safe command"
-hooks/block-push-main.py <<<'{"tool_input":{"command":"git push origin main"}}'
+out=$(hooks/block-push-main.py <<<'{"tool_input":{"command":"git push origin main"}}')
 rc=$?
-[ "$rc" -eq 2 ] || fail_msg "block-push-main.py regression: did not block"
-hooks/block-push-main.py <<<'{"tool_input":{"command":"git push origin feature"}}'
+[ "$rc" -eq 0 ] || fail_msg "block-push-main.py regression: approval decision failed"
+[ "$(printf '%s' "$out" | jq -r '.hookSpecificOutput.permissionDecision')" = ask ] ||
+  fail_msg "block-push-main.py regression: protected push did not require approval"
+out=$(hooks/block-push-main.py <<<'{"tool_input":{"command":"git push origin feature"}}')
 rc=$?
-[ "$rc" -eq 0 ] || fail_msg "block-push-main.py regression: blocked feature push"
+[ "$rc" -eq 0 ] || fail_msg "block-push-main.py regression: rejected feature push"
+[ -z "$out" ] || fail_msg "block-push-main.py regression: feature push changed permission flow"
 
 if [ "$fail" -eq 0 ]; then
   echo "test-hooks: PASS"
