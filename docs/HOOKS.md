@@ -75,7 +75,7 @@ It denies through a `permissionDecision: "deny"` JSON envelope on stdout (exit 0
 
 Known gaps (measured): `cat .env*` (glob), `gh auth token`, `python3 -c "...os.environ"`, `cat /proc/self/environ`, and Grep over a dotenv are not blocked.
 
-Vendored unchanged from claude-code-safety-hooks at commit `6fe27d7` (MIT, see `docs/third-party/claude-code-safety-hooks-LICENSE`). **Test:** `python3 hooks/secret-exposure-guard.py --self-test`
+Vendored from claude-code-safety-hooks at commit `6fe27d7`, reformatted with ruff and otherwise unchanged (MIT, see `docs/third-party/claude-code-safety-hooks-LICENSE`). **Test:** `python3 hooks/secret-exposure-guard.py --self-test`
 
 ### `block-research-env-clobber.py` (PreToolUse Bash\|Write, exit 2)
 

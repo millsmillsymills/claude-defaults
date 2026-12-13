@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-# Vendored unchanged (apart from this header) from Playground Giants'
-# claude-code-safety-hooks, hooks/secret-exposure-guard.py at commit
-# 6fe27d7. MIT licensed: see docs/third-party/claude-code-safety-hooks-LICENSE.
+# Vendored from Playground Giants' claude-code-safety-hooks,
+# hooks/secret-exposure-guard.py at commit 6fe27d7, reformatted with ruff
+# and otherwise unchanged apart from this header. MIT licensed: see
+# docs/third-party/claude-code-safety-hooks-LICENSE.
 """PreToolUse guard: block tool calls that would print or dump SECRET VALUES.
 
     NAMES ARE FREE. VALUES ARE NOT.
@@ -80,6 +81,7 @@ SELF-TEST
     python3 hooks/secret-exposure-guard.py --self-test
     tests/run-hook-tests.sh
 """
+
 import json
 import os
 import re
@@ -93,7 +95,9 @@ OVERRIDE_INLINE = re.compile(OVERRIDE + r"\s*=\s*[\"']?1")
 
 # A dotenv file that holds real values. `.env.example`/`.sample`/`.template` are
 # conventionally placeholder-only, so they are not secrets.
-DOTENV_BASE = re.compile(r"^\.env(\.[^/]*)?$|^env\.(local|production|development|staging|test)$")
+DOTENV_BASE = re.compile(
+    r"^\.env(\.[^/]*)?$|^env\.(local|production|development|staging|test)$"
+)
 PLACEHOLDER = re.compile(r"\.(example|sample|template|dist|defaults?)$", re.IGNORECASE)
 
 
@@ -101,10 +105,10 @@ def is_dotenv(token: str) -> bool:
     """True if a token names a value-bearing dotenv file, at any path or revision."""
     candidates = [token]
     if "=" in token:
-        candidates.append(token.split("=", 1)[1])   # --env-file=.env.local
+        candidates.append(token.split("=", 1)[1])  # --env-file=.env.local
     for part in list(candidates):
         if ":" in part:
-            candidates.extend(part.split(":"))      # git HEAD:.env.local
+            candidates.extend(part.split(":"))  # git HEAD:.env.local
     for cand in candidates:
         base = cand.strip("'\"").rstrip("/").split("/")[-1]
         if DOTENV_BASE.match(base) and not PLACEHOLDER.search(base):
@@ -150,8 +154,12 @@ READ_CALL = re.compile(
     r"open\s*\(|readFile|read_text|File\.read|file_get_contents|IO\.read|Deno\.readText"
 )
 # `echo $SOMETHING_TOKEN`. The endorsed fingerprint idiom must not trip.
-SECRETY = r"TOKEN|SECRET|KEY|PASSWORD|PASSWD|CREDENTIAL|PRIVATE|OAUTH|BEARER|APIKEY|REFRESH"
-ECHO_SECRET = re.compile(r"\$\{?[A-Za-z_]*(?:" + SECRETY + r")[A-Za-z0-9_]*", re.IGNORECASE)
+SECRETY = (
+    r"TOKEN|SECRET|KEY|PASSWORD|PASSWD|CREDENTIAL|PRIVATE|OAUTH|BEARER|APIKEY|REFRESH"
+)
+ECHO_SECRET = re.compile(
+    r"\$\{?[A-Za-z_]*(?:" + SECRETY + r")[A-Za-z0-9_]*", re.IGNORECASE
+)
 FINGERPRINT = re.compile(r"\$\{#|:\s*-[0-9]|\bfingerprint\b")
 
 
@@ -159,20 +167,62 @@ FINGERPRINT = re.compile(r"\$\{#|:\s*-[0-9]|\bfingerprint\b")
 
 ENV_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 WRAPPERS = {
-    "sudo", "command", "builtin", "exec", "nohup", "time", "eval", "nice",
-    "stdbuf", "caffeinate", "then", "do", "else", "elif", "if", "while",
-    "until", "!", "{", "}", "[[", "test",
+    "sudo",
+    "command",
+    "builtin",
+    "exec",
+    "nohup",
+    "time",
+    "eval",
+    "nice",
+    "stdbuf",
+    "caffeinate",
+    "then",
+    "do",
+    "else",
+    "elif",
+    "if",
+    "while",
+    "until",
+    "!",
+    "{",
+    "}",
+    "[[",
+    "test",
 }
 SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "fish", "bash-5.2"}
 RUNNERS = {"npx", "pnpm", "yarn", "bunx", "bun", "pnpx"}
 SEP_CHARS = set("();|&<>")
 # Wrappers that consume N positional args before the real command
 # (`timeout 60 cmd`, `flock /tmp/lock cmd`, `taskset 0x1 cmd`).
-ARG_WRAPPERS = {"timeout": 1, "gtimeout": 1, "flock": 1, "taskset": 1, "chrt": 1,
-                "ionice": 0, "doas": 0, "chronic": 0, "unbuffer": 0, "watch": 0}
+ARG_WRAPPERS = {
+    "timeout": 1,
+    "gtimeout": 1,
+    "flock": 1,
+    "taskset": 1,
+    "chrt": 1,
+    "ionice": 0,
+    "doas": 0,
+    "chronic": 0,
+    "unbuffer": 0,
+    "watch": 0,
+}
 # Wrapper options whose value is a separate token (`nice -n 10`, `timeout -k 5`).
-WRAPPER_FLAGS_WITH_VALUE = {"-n", "-k", "-s", "-c", "-p", "-u", "-g", "-o", "-i",
-                            "--signal", "--kill-after", "--adjustment", "--interval"}
+WRAPPER_FLAGS_WITH_VALUE = {
+    "-n",
+    "-k",
+    "-s",
+    "-c",
+    "-p",
+    "-u",
+    "-g",
+    "-o",
+    "-i",
+    "--signal",
+    "--kill-after",
+    "--adjustment",
+    "--interval",
+}
 
 
 def tokenize(text: str):
@@ -188,8 +238,8 @@ def tokenize(text: str):
 
 def segments(command: str):
     """Split a compound command into individual simple commands (arg lists)."""
-    text = command.replace("`", " ; ")            # backtick substitution
-    text = re.sub(r"\\\r?\n", " ", text)          # line continuations
+    text = command.replace("`", " ; ")  # backtick substitution
+    text = re.sub(r"\\\r?\n", " ", text)  # line continuations
     text = text.replace("\n", " ; ").replace("\r", " ; ")
     out, cur = [], []
     for tok in tokenize(text):
@@ -238,7 +288,9 @@ def normalize(args):
         if base == "env":
             rest = args[1:]
             # bare `env` (or only options) is a full dump; with a command it runs it
-            if not [a for a in rest if not a.startswith("-") and not ENV_ASSIGN.match(a)]:
+            if not [
+                a for a in rest if not a.startswith("-") and not ENV_ASSIGN.match(a)
+            ]:
                 return [("env", rest)]
             args = rest
             continue
@@ -264,13 +316,37 @@ def normalize(args):
 NAMES_ONLY_ENV = "Names only: `compgen -v` (bash builtin, names without values)."
 NAMES_ONLY_FILE = "Names only: `grep -oE '^[A-Z_]+' .env.local | sort -u`."
 PRINTERS = {
-    "cat", "head", "tail", "less", "more", "bat", "strings", "xxd", "od",
-    "hexdump", "base64", "nl", "tac", "open", "pbcopy", "tee", "dotenv",
+    "cat",
+    "head",
+    "tail",
+    "less",
+    "more",
+    "bat",
+    "strings",
+    "xxd",
+    "od",
+    "hexdump",
+    "base64",
+    "nl",
+    "tac",
+    "open",
+    "pbcopy",
+    "tee",
+    "dotenv",
 }
 COPIERS = {"cp", "scp", "rsync", "install", "ditto"}
 MATCHERS = {"grep", "egrep", "fgrep", "rg", "ag", "ack", "awk", "sed", "perl", "jq"}
-QUIET_FLAGS = {"-c", "-l", "-L", "-q", "--count", "--files-with-matches",
-               "--files-without-match", "--quiet", "--silent"}
+QUIET_FLAGS = {
+    "-c",
+    "-l",
+    "-L",
+    "-q",
+    "--count",
+    "--files-with-matches",
+    "--files-without-match",
+    "--quiet",
+    "--silent",
+}
 
 # A downstream stage that keeps only the NAME side of `NAME=value`. Any of these
 # at the end of a pipeline makes an otherwise-fatal env dump safe. Keep this list in
@@ -307,8 +383,10 @@ def check(head: str, args, name_filtered: bool = False) -> str:
     if head == "vercel" and "env" in lower:
         if any(a in ("pull", "get") for a in lower):
             verb = "pull" if "pull" in lower else "get"
-            return (f"`vercel env {verb}` exposes every production VALUE. "
-                    "Use `vercel env ls` -- it lists NAMES only.")
+            return (
+                f"`vercel env {verb}` exposes every production VALUE. "
+                "Use `vercel env ls` -- it lists NAMES only."
+            )
 
     # --- Whole-environment dumps
     if head == "printenv":
@@ -316,9 +394,18 @@ def check(head: str, args, name_filtered: bool = False) -> str:
         if not real:
             if name_filtered:
                 return ""  # `printenv | cut -d= -f1` -- names only
-            return "`printenv` dumps every environment VALUE into the transcript. " + NAMES_ONLY_ENV
-        if any(re.search(r"SECRET|TOKEN|KEY|PASSWORD|PASSWD|CREDENTIAL|PRIVATE|DSN|AUTH",
-                         a, re.IGNORECASE) for a in real):
+            return (
+                "`printenv` dumps every environment VALUE into the transcript. "
+                + NAMES_ONLY_ENV
+            )
+        if any(
+            re.search(
+                r"SECRET|TOKEN|KEY|PASSWORD|PASSWD|CREDENTIAL|PRIVATE|DSN|AUTH",
+                a,
+                re.IGNORECASE,
+            )
+            for a in real
+        ):
             return f"`printenv {real[0]}` prints a credential VALUE. " + NAMES_ONLY_ENV
     if head == "env" and not [a for a in args if not a.startswith("-")]:
         if name_filtered:
@@ -334,24 +421,37 @@ def check(head: str, args, name_filtered: bool = False) -> str:
     # --- Inline interpreter code that reads a secret file
     if head in INTERPRETERS:
         for a in args:
-            if (DOTENV_MENTION.search(a) or is_credential_file(a)) and READ_CALL.search(a):
-                return (f"`{head}` inline code reads a secret file and prints it. "
-                        + NAMES_ONLY_FILE)
+            if (DOTENV_MENTION.search(a) or is_credential_file(a)) and READ_CALL.search(
+                a
+            ):
+                return (
+                    f"`{head}` inline code reads a secret file and prints it. "
+                    + NAMES_ONLY_FILE
+                )
 
     # --- Reading a dotenv or other credential file
     if head in PRINTERS and secret_file_args(args):
         if dotenv_args(args):
-            return f"`{head}` on a dotenv file prints live secret VALUES. " + NAMES_ONLY_FILE
-        return (f"`{head}` on a credential file prints live secret VALUES. "
-                "Confirm it EXISTS instead: `ls -l <path>`.")
+            return (
+                f"`{head}` on a dotenv file prints live secret VALUES. "
+                + NAMES_ONLY_FILE
+            )
+        return (
+            f"`{head}` on a credential file prints live secret VALUES. "
+            "Confirm it EXISTS instead: `ls -l <path>`."
+        )
     if head in COPIERS and secret_file_args(args[:-1] or args):
-        return (f"`{head}` copies a dotenv file's live VALUES somewhere new. "
-                "Copy nothing. " + NAMES_ONLY_FILE)
+        return (
+            f"`{head}` copies a dotenv file's live VALUES somewhere new. "
+            "Copy nothing. " + NAMES_ONLY_FILE
+        )
     if head == "cut" and dotenv_args(args):
         fields = " ".join(args)
         if not re.search(r"-f\s*1(\b|$)", fields):
-            return ("`cut` on a dotenv selecting anything but field 1 prints VALUES. "
-                    + NAMES_ONLY_FILE)
+            return (
+                "`cut` on a dotenv selecting anything but field 1 prints VALUES. "
+                + NAMES_ONLY_FILE
+            )
     if head in MATCHERS and dotenv_args(args):
         if head in ("grep", "egrep", "fgrep", "rg", "ag", "ack"):
             if any(a in QUIET_FLAGS for a in args):
@@ -361,47 +461,70 @@ def check(head: str, args, name_filtered: bool = False) -> str:
                 name_anchored(a) for a in args if not a.startswith("-")
             ):
                 return ""
-        return (f"`{head}` on a dotenv prints the whole matching LINE, which carries "
-                "the value. " + NAMES_ONLY_FILE)
+        return (
+            f"`{head}` on a dotenv prints the whole matching LINE, which carries "
+            "the value. " + NAMES_ONLY_FILE
+        )
 
     # --- git history of a dotenv
     if head == "git" and args:
         sub = lower[0]
         if sub in ("show", "log", "diff", "cat-file", "stash") and dotenv_args(args):
-            return (f"`git {sub}` on a dotenv path replays secret VALUES from history. "
-                    + NAMES_ONLY_FILE)
+            return (
+                f"`git {sub}` on a dotenv path replays secret VALUES from history. "
+                + NAMES_ONLY_FILE
+            )
 
     # --- Secret managers
     if head == "supabase" and "secrets" in lower and "list" in lower:
         if any(a in ("--reveal", "--show", "--show-secrets", "--plain") for a in lower):
-            return ("`supabase secrets list --reveal` prints VALUES. Drop the flag -- "
-                    "plain `supabase secrets list` shows names and digests.")
+            return (
+                "`supabase secrets list --reveal` prints VALUES. Drop the flag -- "
+                "plain `supabase secrets list` shows names and digests."
+            )
     if head == "stripe" and lower[:1] == ["config"] and "--list" in lower:
-        return ("`stripe config --list` prints the CLI profile's API keys (VALUES). "
-                "To check which account the CLI is on, use a read call such as "
-                "`stripe accounts retrieve` instead.")
-    if head == "gh" and len(lower) >= 2 and lower[0] in ("secret", "variable") and "list" in lower:
+        return (
+            "`stripe config --list` prints the CLI profile's API keys (VALUES). "
+            "To check which account the CLI is on, use a read call such as "
+            "`stripe accounts retrieve` instead."
+        )
+    if (
+        head == "gh"
+        and len(lower) >= 2
+        and lower[0] in ("secret", "variable")
+        and "list" in lower
+    ):
         blob = " ".join(lower)
         if "--json" in blob and re.search(r"--json[= ]\S*value", blob):
-            return ("`gh " + lower[0] + " list --json ...,value` reads VALUES. "
-                    "Request `--json name` only.")
+            return (
+                "`gh " + lower[0] + " list --json ...,value` reads VALUES. "
+                "Request `--json name` only."
+            )
     if head == "security":
         blob = " ".join(lower)
         if re.search(r"find-(generic|internet)-password", blob) and (
             "-w" in lower or "-g" in lower
         ):
-            return ("`security find-…-password -w` prints a Keychain VALUE to the "
-                    "transcript. Drop `-w` to confirm the item EXISTS.")
+            return (
+                "`security find-…-password -w` prints a Keychain VALUE to the "
+                "transcript. Drop `-w` to confirm the item EXISTS."
+            )
         if "dump-keychain" in lower and "-d" in lower:
             return "`security dump-keychain -d` prints every Keychain VALUE."
-    if head == "op" and lower and (
-        lower[0] == "read" or (lower[0] == "item" and "--reveal" in lower)
+    if (
+        head == "op"
+        and lower
+        and (lower[0] == "read" or (lower[0] == "item" and "--reveal" in lower))
     ):
-        return ("1Password `op read` returns the VALUE itself. Use `op item get <item> "
-                "--fields label=…` only when a human asked for it.")
+        return (
+            "1Password `op read` returns the VALUE itself. Use `op item get <item> "
+            "--fields label=…` only when a human asked for it."
+        )
     if head == "bw" and lower:
-        if lower[0] == "get" and lower[1:2] and lower[1] in (
-            "password", "totp", "item", "notes", "username", "uri"
+        if (
+            lower[0] == "get"
+            and lower[1:2]
+            and lower[1] in ("password", "totp", "item", "notes", "username", "uri")
         ):
             return f"`bw get {lower[1]}` prints a Bitwarden VALUE into the transcript."
         if lower[0] == "list" and "items" in lower:
@@ -409,27 +532,44 @@ def check(head: str, args, name_filtered: bool = False) -> str:
     if head == "aws":
         blob = " ".join(lower)
         if "secretsmanager" in lower and "get-secret-value" in lower:
-            return ("`aws secretsmanager get-secret-value` returns the VALUE. "
-                    "`list-secrets` gives names and ARNs.")
+            return (
+                "`aws secretsmanager get-secret-value` returns the VALUE. "
+                "`list-secrets` gives names and ARNs."
+            )
         if "ssm" in lower and "get-parameter" in blob and "--with-decryption" in lower:
-            return ("`aws ssm get-parameter --with-decryption` returns the plaintext "
-                    "VALUE. Drop the flag, or use `describe-parameters` for names.")
-    if head == "gcloud" and "secrets" in lower and "versions" in lower and "access" in lower:
-        return ("`gcloud secrets versions access` prints the VALUE. "
-                "`gcloud secrets list` gives names.")
-    if head == "kubectl" and "get" in lower and any(
-        a in ("secret", "secrets") for a in lower
+            return (
+                "`aws ssm get-parameter --with-decryption` returns the plaintext "
+                "VALUE. Drop the flag, or use `describe-parameters` for names."
+            )
+    if (
+        head == "gcloud"
+        and "secrets" in lower
+        and "versions" in lower
+        and "access" in lower
+    ):
+        return (
+            "`gcloud secrets versions access` prints the VALUE. "
+            "`gcloud secrets list` gives names."
+        )
+    if (
+        head == "kubectl"
+        and "get" in lower
+        and any(a in ("secret", "secrets") for a in lower)
     ):
         blob = " ".join(lower)
         if re.search(r"(-o|--output)[= ]?(yaml|json|jsonpath)", blob):
-            return ("`kubectl get secret -o yaml|json` prints base64 VALUES that are "
-                    "not encryption. Drop `-o` for names only.")
+            return (
+                "`kubectl get secret -o yaml|json` prints base64 VALUES that are "
+                "not encryption. Drop `-o` for names only."
+            )
     # --- Echoing a secret-named variable.
     if head in ("echo", "printf"):
         blob = " ".join(args)
         if ECHO_SECRET.search(blob) and not FINGERPRINT.search(blob):
-            return ('`echo` of a secret-named variable puts the VALUE in the transcript. '
-                    'Fingerprint instead: `v="$THE_VAR"; echo "len=${#v} …${v: -4}"`.')
+            return (
+                "`echo` of a secret-named variable puts the VALUE in the transcript. "
+                'Fingerprint instead: `v="$THE_VAR"; echo "len=${#v} …${v: -4}"`.'
+            )
 
     # --- curl -v prints request headers, Authorization included.
     if head == "curl":
@@ -437,17 +577,30 @@ def check(head: str, args, name_filtered: bool = False) -> str:
         if any(a in ("-v", "--verbose", "--trace", "--trace-ascii") for a in args) and (
             re.search(r"Authorization|" + SECRETY, blob, re.IGNORECASE)
         ):
-            return ("`curl -v` prints request headers, so the Authorization value lands "
-                    "in the transcript. Use `curl -s -o /dev/null -w '%{http_code}'`.")
+            return (
+                "`curl -v` prints request headers, so the Authorization value lands "
+                "in the transcript. Use `curl -s -o /dev/null -w '%{http_code}'`."
+            )
 
-    if head == "doppler" and "secrets" in lower and (
-        "download" in lower or not [a for a in lower if a not in ("secrets",) and not a.startswith("-")]
+    if (
+        head == "doppler"
+        and "secrets" in lower
+        and (
+            "download" in lower
+            or not [a for a in lower if a not in ("secrets",) and not a.startswith("-")]
+        )
     ):
-        return ("`doppler secrets` prints VALUES. Use `doppler secrets --only-names`.")
-    if head == "heroku" and lower and lower[0] == "config" and not any(
-        a in lower for a in ("get",)
-    ) and "-s" not in lower:
-        return "`heroku config` prints every VALUE. Use `heroku config --json | jq keys`."
+        return "`doppler secrets` prints VALUES. Use `doppler secrets --only-names`."
+    if (
+        head == "heroku"
+        and lower
+        and lower[0] == "config"
+        and not any(a in lower for a in ("get",))
+        and "-s" not in lower
+    ):
+        return (
+            "`heroku config` prints every VALUE. Use `heroku config --json | jq keys`."
+        )
 
     return ""
 
@@ -465,15 +618,21 @@ def decide(command: str) -> str:
         if re.search(r"-exec(?:dir)?\s+(?:" + printers + r")\b", command) or re.search(
             r"\bxargs\b(?:\s+-[^\s]+)*\s+(?:" + printers + r")\b", command
         ):
-            return ("this pipes dotenv files into a printer, which dumps their VALUES. "
-                    + NAMES_ONLY_FILE)
+            return (
+                "this pipes dotenv files into a printer, which dumps their VALUES. "
+                + NAMES_ONLY_FILE
+            )
         # `while read l; do echo "$l"; done < .env.local` -- an ad-hoc loop that
         # echoes every line, value included.
-        if re.search(r"\bwhile\s+read\b", command) and re.search(
-            r"<\s*[^\s;|&]*" + DOTENV_MENTION.pattern, command
-        ) and re.search(r"\b(echo|printf|cat)\b", command):
-            return ("a read-loop over a dotenv echoes its VALUES line by line. "
-                    + NAMES_ONLY_FILE)
+        if (
+            re.search(r"\bwhile\s+read\b", command)
+            and re.search(r"<\s*[^\s;|&]*" + DOTENV_MENTION.pattern, command)
+            and re.search(r"\b(echo|printf|cat)\b", command)
+        ):
+            return (
+                "a read-loop over a dotenv echoes its VALUES line by line. "
+                + NAMES_ONLY_FILE
+            )
 
     name_filtered = bool(NAME_ONLY_FILTER.search(command))
     for seg in segments(command):
@@ -515,9 +674,12 @@ def decide_path(path: str, tool: str) -> str:
     if not what:
         return ""
     how = PATH_TOOLS.get(tool, "exposes the file's contents")
-    hint = (NAMES_ONLY_FILE if what == "a dotenv file"
-            else "Confirm it EXISTS instead: `ls -l <path>`.")
-    return (f"`{tool}` on {what} {how}, which is the same leak as `cat`. {hint}")
+    hint = (
+        NAMES_ONLY_FILE
+        if what == "a dotenv file"
+        else "Confirm it EXISTS instead: `ls -l <path>`."
+    )
+    return f"`{tool}` on {what} {how}, which is the same leak as `cat`. {hint}"
 
 
 def decide_payload(data) -> str:
@@ -535,6 +697,7 @@ def decide_payload(data) -> str:
 
 # -------------------------------------------------------------------- hook I/O
 
+
 def main() -> None:
     try:
         data = json.load(sys.stdin)
@@ -543,23 +706,29 @@ def main() -> None:
     try:
         reason = decide_payload(data)
     except Exception as exc:  # FAIL OPEN -- never break a session
-        print(f"secret-exposure-guard: internal error, allowing call ({exc})",
-              file=sys.stderr)
+        print(
+            f"secret-exposure-guard: internal error, allowing call ({exc})",
+            file=sys.stderr,
+        )
         sys.exit(0)
     if not reason:
         sys.exit(0)
-    print(json.dumps({
-        "hookSpecificOutput": {
-            "hookEventName": "PreToolUse",
-            "permissionDecision": "deny",
-            "permissionDecisionReason": (
-                f"Secret VALUE exposure blocked. {reason} "
-                f"Names are free, values are not. Human override: prefix "
-                f"`{OVERRIDE}=1 ` to a Bash command, or export it for the session "
-                f"(the only form the path-addressed tools can honor)."
-            ),
-        }
-    }))
+    print(
+        json.dumps(
+            {
+                "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": "deny",
+                    "permissionDecisionReason": (
+                        f"Secret VALUE exposure blocked. {reason} "
+                        f"Names are free, values are not. Human override: prefix "
+                        f"`{OVERRIDE}=1 ` to a Bash command, or export it for the session "
+                        f"(the only form the path-addressed tools can honor)."
+                    ),
+                }
+            }
+        )
+    )
     sys.exit(0)
 
 
@@ -569,13 +738,21 @@ CASES = [
     # (command, should_block, label)
     # ---- BLOCK: vercel
     ("vercel env pull", True, "vercel env pull"),
-    ("timeout 60 vercel env pull .env.prod --environment=production", True, "timeout-wrapped env pull"),
+    (
+        "timeout 60 vercel env pull .env.prod --environment=production",
+        True,
+        "timeout-wrapped env pull",
+    ),
     ("gtimeout -k 5 30 vercel env pull", True, "gtimeout with flags"),
     ("nice -n 10 vercel env pull", True, "nice -n wrapped env pull"),
     ("flock /tmp/x vercel env get STRIPE_SECRET_KEY", True, "flock-wrapped env get"),
     ("timeout 60 npm run build", False, "timeout wrapper on a safe command"),
     ("timeout 60 vercel env ls", False, "timeout-wrapped vercel env ls (names)"),
-    ("vercel env pull .env.local --environment=production", True, "vercel env pull + flags"),
+    (
+        "vercel env pull .env.local --environment=production",
+        True,
+        "vercel env pull + flags",
+    ),
     ("vercel env get STRIPE_SECRET_KEY", True, "vercel env get"),
     ("npx  vercel   env  pull", True, "npx-wrapped vercel env pull"),
     # ---- BLOCK: environment dumps
@@ -620,16 +797,34 @@ CASES = [
     ("stripe config --list", True, "stripe config --list prints keys"),
     ("stripe invoices retrieve in_123", False, "stripe API read"),
     ("bw get password vercel", True, "bw get password"),
-    ("aws secretsmanager get-secret-value --secret-id prod/db", True, "aws secretsmanager"),
-    ("aws ssm get-parameter --name /prod/key --with-decryption", True, "ssm with-decryption"),
-    ("gcloud secrets versions access latest --secret=api-key", True, "gcloud secrets access"),
+    (
+        "aws secretsmanager get-secret-value --secret-id prod/db",
+        True,
+        "aws secretsmanager",
+    ),
+    (
+        "aws ssm get-parameter --name /prod/key --with-decryption",
+        True,
+        "ssm with-decryption",
+    ),
+    (
+        "gcloud secrets versions access latest --secret=api-key",
+        True,
+        "gcloud secrets access",
+    ),
     ("kubectl get secret app -o yaml", True, "kubectl -o yaml"),
     ("kubectl get secrets -o json", True, "kubectl -o json"),
     # ---- BLOCK: the two deliberately tricky ones
-    ('bash -lc "  export  -p  |  grep  TOKEN "', True,
-     "TRICKY 1: nested bash -lc, combined flags, extra spaces, pipeline"),
-    ('FOO=1 \\command   cat   "$HOME/project/.env.production"', True,
-     "TRICKY 2: env prefix + backslash-escaped head + quoted path"),
+    (
+        'bash -lc "  export  -p  |  grep  TOKEN "',
+        True,
+        "TRICKY 1: nested bash -lc, combined flags, extra spaces, pipeline",
+    ),
+    (
+        'FOO=1 \\command   cat   "$HOME/project/.env.production"',
+        True,
+        "TRICKY 2: env prefix + backslash-escaped head + quoted path",
+    ),
     ("ls && printenv && echo done", True, "TRICKY 3: dump hidden mid-chain"),
     ("env cat .env.local", True, "TRICKY 4: env used as a wrapper, not a dump"),
     ("(cd /tmp; cat .env.local)", True, "TRICKY 5: subshell"),
@@ -638,8 +833,16 @@ CASES = [
     ("vercel env ls production", False, "vercel env ls scoped"),
     ("vercel env add STRIPE_SECRET_KEY production", False, "vercel env add (stdin)"),
     ("grep -rn VERCEL_TOKEN lib app", False, "grep a NAME in code"),
-    ("grep -rn NEXT_PUBLIC_SITE_URL lib app scripts", False, "grep a name across code dirs"),
-    ("node --env-file=.env.local scripts/x.ts", False, "node --env-file loads, prints nothing"),
+    (
+        "grep -rn NEXT_PUBLIC_SITE_URL lib app scripts",
+        False,
+        "grep a name across code dirs",
+    ),
+    (
+        "node --env-file=.env.local scripts/x.ts",
+        False,
+        "node --env-file loads, prints nothing",
+    ),
     ("npx tsx --env-file=.env.local scripts/y.ts", False, "tsx --env-file"),
     ("source .env.local", False, "source loads, prints nothing"),
     ("echo 'FOO=bar' >> .env.local", False, "writing to a dotenv"),
@@ -659,15 +862,24 @@ CASES = [
     ("git log --oneline -5", False, "ordinary git log"),
     ("ls -la .env.local", False, "ls does not print contents"),
     ("git diff --stat", False, "git diff stat"),
-    ("CLAUDE_ALLOW_SECRET_EXPOSURE=1 vercel env pull", False, "explicit human override"),
+    (
+        "CLAUDE_ALLOW_SECRET_EXPOSURE=1 vercel env pull",
+        False,
+        "explicit human override",
+    ),
     # ---- ALLOW: the names-only idioms. If these were blocked, an agent following
     #      the block message's own advice would have no legal move.
-    ("grep -oE '^[A-Z_]+' .env.local | sort -u", False,
-     "COMPAT: names-only grep -oE"),
-    ("grep -oE '^[A-Z_]+(?==)' .env.local", False,
-     "COMPAT: names-only grep -o with a zero-width lookahead"),
-    ("printenv | cut -d= -f1 | sort", False,
-     "COMPAT: printenv piped to a names-only filter"),
+    ("grep -oE '^[A-Z_]+' .env.local | sort -u", False, "COMPAT: names-only grep -oE"),
+    (
+        "grep -oE '^[A-Z_]+(?==)' .env.local",
+        False,
+        "COMPAT: names-only grep -o with a zero-width lookahead",
+    ),
+    (
+        "printenv | cut -d= -f1 | sort",
+        False,
+        "COMPAT: printenv piped to a names-only filter",
+    ),
     ("env | cut -d= -f1", False, "COMPAT: env piped to a names-only filter"),
     ("grep -c '^SLACK_BOT_TOKEN=' .env.local", False, "COMPAT: presence as 0/1"),
     # ---- and the value-side versions of those must still fail
@@ -678,8 +890,11 @@ CASES = [
     ("find . -name .env.local -exec cat {} ;", True, "find -exec cat"),
     ('find . -name ".env*" | xargs cat', True, "xargs cat"),
     ("python3 -c \"print(open('.env.local').read())\"", True, "python inline read"),
-    ("node -e \"console.log(require('fs').readFileSync('.env.local','utf8'))\"", True,
-     "node inline read"),
+    (
+        "node -e \"console.log(require('fs').readFileSync('.env.local','utf8'))\"",
+        True,
+        "node inline read",
+    ),
     ("cat < .env.local", True, "stdin redirect into cat"),
     ("cat ~/.aws/credentials", True, "AWS credentials file"),
     ("cat ~/.npmrc", True, "npmrc (carries an auth token)"),
@@ -688,33 +903,46 @@ CASES = [
     ("cat /srv/keys/service-account.json", True, "GCP service-account json"),
     ("echo $ANTHROPIC_API_KEY", True, "echo a secret-named variable"),
     ('echo "${SLACK_BOT_TOKEN}"', True, "echo a braced secret-named variable"),
-    ('curl -v -H "Authorization: Bearer $TOKEN" https://api.example.com', True,
-     "curl -v with an Authorization header"),
+    (
+        'curl -v -H "Authorization: Bearer $TOKEN" https://api.example.com',
+        True,
+        "curl -v with an Authorization header",
+    ),
     # ---- ALLOW: the near-misses of those same rules
     ("cat ~/.ssh/id_ed25519.pub", False, "public key is public"),
-    ('v="$ANTHROPIC_API_KEY"; echo "len=${#v} …${v: -4}"', False,
-     "the endorsed fingerprint idiom"),
+    (
+        'v="$ANTHROPIC_API_KEY"; echo "len=${#v} …${v: -4}"',
+        False,
+        "the endorsed fingerprint idiom",
+    ),
     ("echo $PATH", False, "echo a non-secret variable"),
     ("echo 'ANTHROPIC_API_KEY is unset'", False, "echo a name as prose"),
-    ("curl -s -o /dev/null -w '%{http_code}' https://api.example.com", False,
-     "curl without -v"),
-    ('curl -v https://example.com', False, "curl -v with no auth material"),
-    ("node --env-file=.env.local -e \"console.log('ok')\"", False,
-     "node --env-file with inline code that reads nothing"),
+    (
+        "curl -s -o /dev/null -w '%{http_code}' https://api.example.com",
+        False,
+        "curl without -v",
+    ),
+    ("curl -v https://example.com", False, "curl -v with no auth material"),
+    (
+        "node --env-file=.env.local -e \"console.log('ok')\"",
+        False,
+        "node --env-file with inline code that reads nothing",
+    ),
     ("find . -name '.env*' -maxdepth 2", False, "find that only LISTS dotenv files"),
     ("cat package.json", False, "ordinary file"),
-    ('while read l; do echo "$l"; done < .env.local', True,
-     "read-loop over a dotenv"),
-    ('while read l; do echo "$l"; done < names.txt', False,
-     "read-loop over an ordinary file"),
+    ('while read l; do echo "$l"; done < .env.local', True, "read-loop over a dotenv"),
+    (
+        'while read l; do echo "$l"; done < names.txt',
+        False,
+        "read-loop over an ordinary file",
+    ),
 ]
 
 
 # (tool, file_path, should_block, label) -- the path-addressed tools.
 PATH_CASES = [
     ("Read", ".env.local", True, "Read a dotenv"),
-    ("Read", "/home/user/project/.env.production", True,
-     "Read an absolute dotenv"),
+    ("Read", "/home/user/project/.env.production", True, "Read an absolute dotenv"),
     ("Read", "../worktrees/x/.env", True, "Read a dotenv in a worktree"),
     ("Read", "/home/user/.aws/credentials", True, "Read AWS credentials"),
     ("Read", "/home/user/.ssh/id_ed25519", True, "Read a private ssh key"),
@@ -749,25 +977,30 @@ def self_test() -> int:
         if blocked != should_block:
             failures.append(
                 f"  {'expected BLOCK, allowed' if should_block else 'expected ALLOW, blocked'}: "
-                f"{label}\n      $ {command}" + (f"\n      -> {reason}" if reason else "")
+                f"{label}\n      $ {command}"
+                + (f"\n      -> {reason}" if reason else "")
             )
     # end-to-end through the real stdin/stdout contract
     e2e = 0
     for command, should_block, label in (CASES[0], CASES[-2], CASES[-1]):
         import subprocess
+
         payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": command}})
-        proc = subprocess.run([sys.executable, __file__], input=payload,
-                              capture_output=True, text=True)
+        proc = subprocess.run(
+            [sys.executable, __file__], input=payload, capture_output=True, text=True
+        )
         denied = '"deny"' in proc.stdout
         if denied != should_block or proc.returncode != 0:
             failures.append(f"  end-to-end mismatch: {label}\n      $ {command}")
         e2e += 1
     # end-to-end for a path tool too
     import subprocess
+
     for tool, path, should_block, label in (PATH_CASES[0], PATH_CASES[-2]):
         payload = json.dumps({"tool_name": tool, "tool_input": {"file_path": path}})
-        proc = subprocess.run([sys.executable, __file__], input=payload,
-                              capture_output=True, text=True)
+        proc = subprocess.run(
+            [sys.executable, __file__], input=payload, capture_output=True, text=True
+        )
         if ('"deny"' in proc.stdout) != should_block or proc.returncode != 0:
             failures.append(f"  end-to-end mismatch: {label}\n      {tool}({path!r})")
         e2e += 1
@@ -777,7 +1010,9 @@ def self_test() -> int:
     if failures:
         print(f"FAIL {len(failures)}/{total}\n" + "\n".join(failures))
         return 1
-    print(f"PASS {total}/{total} cases ({blocks} block, {allows} allow, {e2e} end-to-end)")
+    print(
+        f"PASS {total}/{total} cases ({blocks} block, {allows} allow, {e2e} end-to-end)"
+    )
     return 0
 
 
