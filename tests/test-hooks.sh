@@ -64,6 +64,40 @@ if grep -q "SYNTHETIC_PRIVATE_EXCEPTION" "$TEST_HOME/sb-stderr" "$HOME/.claude/l
 fi
 rm -f "$TEST_HOME/sb-stderr" "$HOME/.claude/logs/hook-errors.log"
 
+# === secret-exposure-guard.py (vendored) ===
+# Upstream's own self-test covers the full block/allow matrix; here we confirm
+# it passes in this checkout and that the wrapped hook denies through the
+# JSON envelope, allows name-only reads, and fails open on bad input.
+echo "  testing secret-exposure-guard.py"
+python3 hooks/secret-exposure-guard.py --self-test >/dev/null ||
+  fail_msg "secret-exposure-guard.py self-test failed"
+seg_run() {
+  printf '%s' "$1" | bash hooks/run-hook.sh secret-exposure-guard.py 2>/dev/null
+}
+for payload in \
+  '{"tool_name":"Bash","tool_input":{"command":"printenv"}}' \
+  '{"tool_name":"Bash","tool_input":{"command":"env"}}' \
+  '{"tool_name":"Bash","tool_input":{"command":"cat .env"}}' \
+  '{"tool_name":"Read","tool_input":{"file_path":"/repo/.env"}}'; do
+  out=$(seg_run "$payload") && rc=0 || rc=$?
+  [ "$rc" -eq 0 ] || fail_msg "secret-exposure-guard.py exit $rc on $payload"
+  case "$out" in
+  *'"permissionDecision": "deny"'* | *'"permissionDecision":"deny"'*) ;;
+  *) fail_msg "secret-exposure-guard.py did not deny $payload" ;;
+  esac
+done
+for payload in \
+  '{"tool_name":"Bash","tool_input":{"command":"printenv | cut -d= -f1"}}' \
+  '{"tool_name":"Bash","tool_input":{"command":"cat .env.example"}}' \
+  '{"tool_name":"Read","tool_input":{"file_path":"/repo/README.md"}}' \
+  'not json{'; do
+  out=$(seg_run "$payload") && rc=0 || rc=$?
+  [ "$rc" -eq 0 ] || fail_msg "secret-exposure-guard.py exit $rc on $payload"
+  case "$out" in
+  *deny*) fail_msg "secret-exposure-guard.py denied $payload" ;;
+  esac
+done
+
 # === safety-warn.sh ===
 # Warns via JSON additionalContext on stdout (exit 0). Exit-0 stderr is
 # invisible to Claude, so a warning is non-empty stdout with additionalContext.

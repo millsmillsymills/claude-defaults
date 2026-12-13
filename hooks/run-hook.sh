@@ -16,7 +16,7 @@ CLAUDE_DIR="${HOME}/.claude"
 # chmod-777/force-push too. A silent skip of one is the worst failure mode, so
 # any skip below is logged durably and warned loudly rather than failing open
 # quietly.
-SECURITY_HOOKS=" safety-block.py block-rm-rf.py block-push-main.py block-research-env-clobber.py gate-public-review.sh "
+SECURITY_HOOKS=" safety-block.py block-rm-rf.py block-push-main.py block-research-env-clobber.py gate-public-review.sh secret-exposure-guard.py "
 
 # Always warn on stderr. Record a durable diagnostic only when its private
 # destination can be verified by the no-follow writer.
