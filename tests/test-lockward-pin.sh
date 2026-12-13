@@ -81,6 +81,34 @@ fi
 echo x >>"$R/README.md"
 expect clean "README edited (not loaded by the agent)"
 
+# --- check.sh's own pin check, fed a doctored lockfile ----------------------
+# A stand-in "lockward" writes the given lockfile, so only check.sh's jq check
+# decides. The gated guard entries quote run-hook.sh, so drop the guard from
+# them and expect exit 5; a lockfile that is not JSON must fail too.
+cfg_lock="$H/.config/lockward/user.lock"
+jq '(.. | objects | select(.hook?.command? // "" | contains("secret-exposure-guard"))
+  | .referenced_files) |= map(select(.path | endswith("secret-exposure-guard.py") | not))' \
+  "$cfg_lock" >"$TMP/unpinned.lock"
+printf 'not json\n' >"$TMP/broken.lock"
+cat >"$TMP/fake-lockward" <<'FAKE'
+#!/bin/sh
+while [ $# -gt 0 ]; do
+  if [ "$1" = --user-lockfile ]; then cp "$FAKE_LOCK" "$2"; fi
+  shift
+done
+FAKE
+chmod +x "$TMP/fake-lockward"
+for doctored in unpinned broken; do
+  rc=0
+  HOME="$H" XDG_CONFIG_HOME="" LOCKWARD="$TMP/fake-lockward" FAKE_LOCK="$TMP/$doctored.lock" \
+    bash "$R/scripts/lockward/check.sh" lock >"$TMP/out" 2>&1 || rc=$?
+  if [ "$rc" -eq 5 ]; then
+    echo "  ok: $doctored lockfile refused by check.sh"
+  else
+    fail_msg "$doctored lockfile: check.sh lock exited $rc, expected 5"
+  fi
+done
+
 # --- repo outside HOME: refused, not silently unpinned ---------------------
 H2="$TMP/home2"
 mkdir -p "$H2"

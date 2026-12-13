@@ -62,13 +62,16 @@ fi
 # Every "run-hook.sh NAME" entry must pin hooks/NAME. Exit 5 is ours, so it
 # never reads as one of Lockward's own codes (0-4).
 unpinned=$(jq -r '
-  .. | objects | select(.hook?.command? // "" | test("run-hook\\.sh "))
+  .. | objects | select(.hook?.command? // "" | test("run-hook\\.sh\"? "))
   | . as $e
-  | [$e.hook.command | scan("run-hook\\.sh ([A-Za-z0-9_.-]+)") | .[0]] | unique[]
+  | [$e.hook.command | scan("run-hook\\.sh\"? ([A-Za-z0-9_.-]+)") | .[0]] | unique[]
   | . as $name
   | select([$e.referenced_files[]?.path | endswith("/hooks/" + $name)] | any | not)
   | "\($e.id) does not pin hooks/\($name)"
-' "$lockfile")
+' "$lockfile") || {
+  echo "cannot read $lockfile" >&2
+  exit 5
+}
 if [ -n "$unpinned" ]; then
   echo "$unpinned" >&2
   echo "Lockward pinned none of these hook scripts. Clone claude-defaults inside \$HOME and lock again." >&2
