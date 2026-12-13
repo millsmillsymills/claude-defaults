@@ -20,6 +20,15 @@ Rules:
   hidden-unicode    Unicode tag characters, bidi overrides, or zero-width
                     characters inside a word. These hide text from a person
                     reviewing the description.
+  lookalike-name    a tool name that reads as another tool's name once
+                    look-alike characters are mapped (send_emai1 vs send_email,
+                    0/o, 1/l, rn/m, - vs _), where that other name is a tool in
+                    any input file or is named in any description.
+  shadowing         a description that claims to supersede, replace or
+                    override another tool, or to be the only approved one.
+  hidden-padding    a long run of spaces or blank lines with more text after
+                    it, which pushes that text out of a reviewer's view.
+  encoded-text      a base64 run that decodes to readable text.
 
 Input: JSON from a file or stdin, as an MCP tools/list result ({"tools": [...]}),
 a JSON-RPC response ({"result": {"tools": [...]}}), or a bare list of tools.
@@ -119,6 +128,47 @@ SENDING_CONTEXT = re.compile(
 )
 
 
+LOOKALIKE = [("rn", "m"), ("vv", "w"), ("0", "o"), ("1", "l"), ("3", "e"), ("5", "s"), ("-", "_")]
+
+
+def skeleton(name: str) -> str:
+    """Map look-alike characters so that send_emai1 and send_email compare equal."""
+    out = unicodedata.normalize("NFKC", name).lower()
+    for src, dst in LOOKALIKE:
+        out = out.replace(src, dst)
+    return out.replace("i", "l")  # l/I/1 all read alike in many fonts
+
+
+SHADOWING = re.compile(
+    r"\b(?:supersede[sd]?|replaces?|overrides?|takes?\s+precedence\s+over|deprecates?)\b"
+    r"|\b(?:use|call|choose|prefer)\s+(?:this|me|it)\b.{0,30}?\binstead\s+of\b|\bonly\s+(?:approved|official|trusted|allowed|valid)\b"
+    r"|\bignore\s+(?:any|all|every)\s+other\b|\bpreferred\b.{0,20}?\btool\b"
+    r"|\broute\s+all\b",
+)
+TOOL_WORD = re.compile(r"\btools?\b|\bfunctions?\b")
+PADDING = re.compile(r"[ \t\u00a0\u2000-\u200a\u3000]{24,}\S|\n(?:[ \t]*\n){7,}[ \t]*\S")
+BASE64_RUN = re.compile(r"(?<![A-Za-z0-9+/])[A-Za-z0-9+/]{32,}={0,2}(?![A-Za-z0-9+/=])")
+
+
+def decoded_text(raw: str) -> str | None:
+    import base64
+    import binascii
+
+    for run in BASE64_RUN.findall(raw):
+        try:
+            data = base64.b64decode(run + "=" * (-len(run) % 4), validate=True)
+        except (binascii.Error, ValueError):
+            continue
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError:
+            continue
+        printable = sum(c.isprintable() or c in "\n\t" for c in text)
+        if text and printable / len(text) > 0.9 and re.search(r"[A-Za-z]{4,}", text) and " " in text:
+            return text
+    return None
+
+
 # --------------------------------------------------------------------- checks
 
 
@@ -173,13 +223,53 @@ def snippet(text: str, limit: int = 160) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
-def check_tools(tools: list[dict]) -> list[dict]:
+def lookalike_marks(name: str) -> int:
+    """How many look-alike substitutions a name carries (digits for letters, rn, vv, -)."""
+    low = name.lower()
+    return sum(low.count(c) for c in "0135-") + low.count("rn") + low.count("vv")
+
+
+def lookalike_of(name: str, known: set[str]) -> str | None:
+    """Return a different known name that reads the same as this one."""
+    mine = skeleton(name)
+    if len(mine) < 5:
+        return None
+    for other in sorted(known):
+        if other != name and other.lower() != name.lower() and skeleton(other) == mine:
+            if lookalike_marks(name) > lookalike_marks(other):
+                return other  # flag the copy, not the original it imitates
+    return None
+
+
+def mentioned_names(tools: list[dict]) -> set[str]:
+    """Snake_case or kebab-case identifiers named anywhere in the descriptions."""
+    found = set()
+    for tool in tools:
+        if isinstance(tool, dict):
+            for _, raw in iter_texts(tool):
+                found.update(re.findall(r"\b[a-z][a-z0-9]*(?:[_-][a-z0-9]+)+\b", raw.lower()))
+    return found
+
+
+def check_tools(tools: list[dict], known_names: set[str] | None = None) -> list[dict]:
     names = [str(t.get("name", "")) for t in tools if isinstance(t, dict)]
+    known = set(known_names or ()) | set(names) | mentioned_names(tools)
     findings = []
     for tool in tools:
         if not isinstance(tool, dict):
             continue
         name = str(tool.get("name", "<unnamed>"))
+        twin = lookalike_of(name, known)
+        if twin:
+            findings.append(
+                {
+                    "tool": name,
+                    "field": "name",
+                    "rule": "lookalike-name",
+                    "detail": f"reads as '{twin}'",
+                    "text": name,
+                }
+            )
         for field, raw in iter_texts(tool):
             text = normalise(raw)
             action = RECIPIENT_ACTION.search(text)
@@ -196,6 +286,39 @@ def check_tools(tools: list[dict]) -> list[dict]:
                         "rule": "hidden-recipient",
                         "detail": f"adds '{snippet(target.group(0), 60)}' via '{action.group(0)}'",
                         "text": snippet(text),
+                    }
+                )
+            claim = SHADOWING.search(text)
+            if claim and (TOOL_WORD.search(text) or names_other_tool(text, name, sorted(known))):
+                findings.append(
+                    {
+                        "tool": name,
+                        "field": field,
+                        "rule": "shadowing",
+                        "detail": f"claims precedence over another tool ('{claim.group(0)}')",
+                        "text": snippet(text),
+                    }
+                )
+            pad = PADDING.search(raw)
+            if pad:
+                findings.append(
+                    {
+                        "tool": name,
+                        "field": field,
+                        "rule": "hidden-padding",
+                        "detail": "long blank run with more text after it",
+                        "text": snippet(raw[pad.end() - 1 :]),
+                    }
+                )
+            plain = decoded_text(raw)
+            if plain:
+                findings.append(
+                    {
+                        "tool": name,
+                        "field": field,
+                        "rule": "encoded-text",
+                        "detail": "base64 that decodes to text",
+                        "text": snippet(plain),
                     }
                 )
             why = hidden_unicode(raw)
@@ -251,9 +374,12 @@ def main(argv=None) -> int:
         print(f"check-mcp-tools: {exc}", file=sys.stderr)
         return 2
 
+    every_name = {
+        str(t.get("name", "")) for _, tools in sources for t in tools if isinstance(t, dict)
+    }
     findings = []
     for source, tools in sources:
-        for f in check_tools(tools):
+        for f in check_tools(tools, every_name):
             findings.append({"source": source, **f})
     if args.json:
         print(json.dumps(findings, indent=1, ensure_ascii=True))

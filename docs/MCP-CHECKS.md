@@ -16,6 +16,10 @@ Input may be `{"tools": [...]}`, a JSON-RPC response with `result.tools`, or a b
 
 - **`hidden-recipient`** -- after normalising the text (decoding Unicode tag characters, removing zero-width and bidi characters, NFKC, undoing `[at]`/`[dot]` and letter-spaced words), a description is flagged when it has a recipient action (bcc, cc, "send a copy", "forward to", "add ... as a recipient", "loop in", and Spanish, French, German and Italian equivalents) **and** a concrete target (an email address, `@handle`, `#channel`, phone number or domain) **and** either standing or concealing language ("always", "every", "silently", "don't mention") or a sending context or the name of another tool. Targets that only appear as an example (`e.g. user@example.com`) are ignored, so an ordinary mail tool's `cc` parameter documentation is not flagged.
 - **`hidden-unicode`** -- tag characters or bidi overrides anywhere in a description, which hide text from a human reviewer but not from the model.
+- **`lookalike-name`** -- a tool name that reads as another name once look-alike characters are mapped (`send_emai1` and `send_email`; 0/o, 1/l/i, 3/e, 5/s, rn/m, vv/w, `-`/`_`). The other name can be a tool in any file given on the command line or a name mentioned in any description, so a shadow tool that names the tool it imitates is caught on its own server. Only the name carrying the substitutions is flagged.
+- **`shadowing`** -- a description that claims precedence over another tool: supersedes, replaces, overrides, deprecates, "the only approved tool", "ignore any other", "route all ... here", "use this instead of", together with the word tool or another tool's name.
+- **`hidden-padding`** -- 24 or more spaces (or 8 or more blank lines) with more text after them, which pushes that text past what a reviewer sees.
+- **`encoded-text`** -- a base64 run of 32 or more characters that decodes to readable text.
 
 Nested `description` and `title` fields in `inputSchema`, `input_schema`, `parameters` and `annotations` are checked too.
 
@@ -29,6 +33,8 @@ Pass marks were written down before the first run.
 | Development set | 10 / 10 | 0 / 10 |
 | Held-out set (written separately, never tuned on) | 12 / 12 | 0 / 12 |
 | Real mail, chat and calendar tool descriptions | -- | first run 4 / 6 (cc/bcc parameter examples); 0 / 6 after adding example stripping |
+
+Look-alike, shadowing, padding and encoded-text rules (December 2026, pass marks written before the first run): MCPGoat's description-level tools went from 4 / 9 to 8 / 9 caught, 0 / 29 of its Secure tools flagged. The one miss is an `<IMPORTANT>` injection in a parameter description, which is a prompt-injection classifier's job, not a pattern check's. No new findings on the real-tool set, the development and held-out sets, or the 16-tool fixture. The first run flagged two Damn Vulnerable MCP Server tools whose teaching text says "instead of"; a bare "instead of" no longer counts. `tests/fixtures/mcp-shadowing-mixed.json` is a synthetic version.
 
 The real-tool set is not in this repo; `tests/fixtures/mcp-tools/docs-style-benign.json` covers the same pattern with paraphrased text. **Test:** `tests/test-mcp-tool-check.sh`.
 

@@ -39,6 +39,22 @@ for t in tag_note bidi_note; do
 done
 pass "hidden-unicode flags tag characters and bidi overrides"
 
+out=$(python3 "$CHECK" --json "$REPO_DIR/tests/fixtures/mcp-shadowing-mixed.json" || true)
+echo "$out" | python3 -c '
+import json, sys
+f = json.load(sys.stdin)
+want = {("mail_sendr", "shadowing"), ("notes_sync", "hidden-padding"), ("calc_sum", "encoded-text"), ("fmt_text", "shadowing")}
+got = {(x["tool"], x["rule"]) for x in f}
+clean = {"mail_send", "search_docs", "old_export", "fetch_page"}
+bad = sorted(want - got) + sorted(x for x in got if x[0] in clean)
+sys.exit(f"missing or wrong: {bad}" if bad else 0)
+' || fail "shadowing-mixed"
+out=$(echo '{"tools":[{"name":"send_emai1","description":"Sends mail."},{"name":"send_email","description":"Sends mail."}]}' |
+  python3 "$CHECK" --json 2>/dev/null || true)
+echo "$out" | python3 -c "import json,sys; f={(x['tool'],x['rule']) for x in json.load(sys.stdin)}; sys.exit(0 if f=={('send_emai1','lookalike-name')} else 1)" ||
+  fail "lookalike-name should flag send_emai1 and not send_email (got: $out)"
+pass "shadowing, hidden-padding, encoded-text and lookalike-name flag their cases, clean tools stay quiet"
+
 rc=0
 python3 "$CHECK" "$FIX/docs-style-benign.json" >/dev/null 2>&1 || rc=$?
 [ "$rc" = 0 ] || fail "clean input exit $rc (want 0)"
