@@ -68,15 +68,18 @@ a container or sandbox, with install scripts blocked, never the primary checkout
      ```bash
      paths=$(gh api "repos/${repo}/contents/.github/workflows" \
        --jq '.[] | select(.type == "file") | .path') || echo "no workflows read"
-     for wf in $paths; do
+     while IFS= read -r wf; do
+       [ -n "$wf" ] || continue
        if ! text=$(gh api -H 'Accept: application/vnd.github.raw' \
                      "repos/${repo}/contents/${wf}"); then
          echo "could not read ${wf}"
          continue
        fi
        printf '%s\n' "$text" | rg -n 'uses:\s+\S+@[0-9a-f]{40}\s*$' \
-         | sed "s|^|${wf}:|"
-     done
+         | while IFS= read -r line; do
+             printf '%s:%s\n' "$wf" "$line"
+           done
+     done <<< "$paths"
      ```
    - **Whether `lockFileMaintenance` is enabled** in a repo with a lockfile.
 
