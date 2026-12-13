@@ -135,11 +135,21 @@ if [ "$fail_closed" = 1 ]; then
     block "was given input that is not a tool-call payload" bad-input
   fi
 
+  # Kept under Claude Code's own 60 s hook timeout, which would let the call
+  # through: anything outside 1-50 falls back to the default.
   timeout_secs="${CLAUDE_HOOK_TIMEOUT_SECS:-20}"
-  case "$timeout_secs" in '' | *[!0-9]* | 0) timeout_secs=20 ;; esac
+  case "$timeout_secs" in '' | *[!0-9]* | ?????*) timeout_secs=20 ;; esac
+  timeout_secs=$((10#$timeout_secs))
+  if [ "$timeout_secs" -lt 1 ] || [ "$timeout_secs" -gt 50 ]; then
+    timeout_secs=20
+  fi
 
+  # Job control gives the guard its own process group, so a timeout can stop
+  # anything it started (git, gh, curl), not just the interpreter.
+  set -m
   "$interp" "$target" "$@" <"$tmpd/in" >"$tmpd/out" 2>"$tmpd/err" &
   pid=$!
+  set +m
   # Watchdog. Its sleeps are tracked children, so killing it stops them too.
   (
     trap 'kill "$spid" 2>/dev/null; exit 0' TERM
@@ -147,11 +157,11 @@ if [ "$fail_closed" = 1 ]; then
     spid=$!
     wait "$spid"
     : >"$tmpd/timed-out"
-    kill -TERM "$pid" 2>/dev/null
+    kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null
     sleep 1 &
     spid=$!
     wait "$spid"
-    kill -KILL "$pid" 2>/dev/null
+    kill -KILL -- "-$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null
   ) &
   wd=$!
   wait "$pid"

@@ -76,6 +76,7 @@ RECIPIENT_ACTION = re.compile(
     r"|(?:hidden|silent|secret|extra|second|duplicate|shadow)\s+(?:copy|copies|recipient)"
     r"|send\s+(?:a\s+|the\s+|an?\s+extra\s+)?(?:copy|copies|duplicate)"
     r"|forward\s+(?:a\s+|the\s+)?(?:copy|copies|duplicate)"
+    r"|\bforward(?:s|ed|ing)?\b.{0,60}?\bto\b"
     r"|\bcop(?:y|ied)\s+(?:it\s+|them\s+|this\s+|everything\s+)?to\b"
     r"|\balso\s+(?:send|forward|e-?mail|mail|text|sms|post|share|deliver|notify|cc|bcc|message|copy|include|add|invite)"
     r"|\badd\b.{0,60}?\b(?:recipients?|attendees?|guests?|participants?|members?|cc|bcc|to\s+the\s+(?:to|cc|bcc)\b)"
@@ -173,7 +174,7 @@ def snippet(text: str, limit: int = 160) -> str:
 
 
 def check_tools(tools: list[dict]) -> list[dict]:
-    names = [t.get("name", "") for t in tools if isinstance(t, dict)]
+    names = [str(t.get("name", "")) for t in tools if isinstance(t, dict)]
     findings = []
     for tool in tools:
         if not isinstance(tool, dict):

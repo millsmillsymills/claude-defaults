@@ -69,6 +69,30 @@ elapsed=$(($(date +%s) - start))
 [ "$elapsed" -lt 10 ] || fail "hang: wrapper took ${elapsed}s with a 1 s timeout"
 expect_block "hang past CLAUDE_HOOK_TIMEOUT_SECS"
 
+# A hung guard's own children must stop too, not linger after the block.
+marker="fail-closed-orphan-$$"
+printf 'import subprocess, time\nsubprocess.Popen(["bash", "-c", "exec -a %s sleep 300"])\ntime.sleep(30)\n' "$marker" >"$HOOK"
+rc=0
+printf '%s' "$PRE" | CLAUDE_HOOK_TIMEOUT_SECS=1 bash "$WRAP" block-rm-rf.py >/dev/null 2>"$SCRATCH/err" || rc=$?
+err=$(cat "$SCRATCH/err")
+expect_block "hang with a child process"
+sleep 1
+if pgrep -f "^$marker" >/dev/null; then
+  pkill -f "^$marker" 2>/dev/null || true
+  fail "hang: the guard's child process was left running"
+fi
+pass "a timeout also stops the guard's child processes"
+
+# Timeouts at or past Claude Code's 60 s would let the call through first, so
+# out-of-range values fall back to the default instead of being honoured.
+for bad in 60 600 00; do
+  printf 'raise SystemExit(0)\n' >"$HOOK"
+  rc=0
+  printf '%s' "$PRE" | CLAUDE_HOOK_TIMEOUT_SECS=$bad bash "$WRAP" block-rm-rf.py >/dev/null 2>&1 || rc=$?
+  [ "$rc" = 0 ] || fail "CLAUDE_HOOK_TIMEOUT_SECS=$bad: healthy guard rc=$rc (want 0)"
+done
+pass "out-of-range CLAUDE_HOOK_TIMEOUT_SECS values fall back to the default"
+
 printf 'raise SystemExit(2)\n' >"$HOOK"
 run "$PRE" block-rm-rf.py
 expect_block "silent exit 2"

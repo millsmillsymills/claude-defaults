@@ -21,7 +21,7 @@ Claude Code lets a tool call through when a hook exits with anything other than 
 | Script missing | `is missing (looked in ...)` | `not-found` |
 | `python3` not on PATH for a `.py` guard | `needs python3, which is not on PATH` | `not-found` |
 | Hook input is not a JSON object with `tool_input` | `was given input that is not a tool-call payload` | `bad-input` |
-| Guard runs past `CLAUDE_HOOK_TIMEOUT_SECS` (default 20 s, under Claude Code's 60 s) | `did not finish within Ns` | `timed-out` |
+| Guard runs past `CLAUDE_HOOK_TIMEOUT_SECS` (default 20 s; values outside 1-50 fall back to 20, so it always fires before Claude Code's own 60 s, which would allow the call). The guard and any processes it started are stopped | `did not finish within Ns` | `timed-out` |
 | Guard exits with a code other than 0 or 2, or dies on a signal | `exited with status N` / `was killed by signal N` | `scan-error` |
 | Guard exits 0 with stdout that starts with `{` but is not valid JSON | `printed JSON that does not parse` | `bad-output` |
 
