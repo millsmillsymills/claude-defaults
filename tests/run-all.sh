@@ -17,6 +17,8 @@ TESTS=(
   tests/test-convention-hooks.sh
   tests/test-public-review-gate.sh
   tests/test-hook-resilience.sh
+  tests/test-hook-fail-closed.sh
+  tests/test-mcp-tool-check.sh
   tests/test-install.sh
   tests/test-private-install.sh
   tests/test-doctor.sh

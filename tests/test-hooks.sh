@@ -89,14 +89,20 @@ done
 for payload in \
   '{"tool_name":"Bash","tool_input":{"command":"printenv | cut -d= -f1"}}' \
   '{"tool_name":"Bash","tool_input":{"command":"cat .env.example"}}' \
-  '{"tool_name":"Read","tool_input":{"file_path":"/repo/README.md"}}' \
-  'not json{'; do
+  '{"tool_name":"Read","tool_input":{"file_path":"/repo/README.md"}}'; do
   out=$(seg_run "$payload") && rc=0 || rc=$?
   [ "$rc" -eq 0 ] || fail_msg "secret-exposure-guard.py exit $rc on $payload"
   case "$out" in
   *deny*) fail_msg "secret-exposure-guard.py denied $payload" ;;
   esac
 done
+
+# The guard itself fails open on malformed input (upstream's design); the
+# wrapper refuses input that is not a tool-call payload, so the pair fails closed.
+printf 'not json{' | python3 hooks/secret-exposure-guard.py >/dev/null 2>&1 ||
+  fail_msg "secret-exposure-guard.py alone did not fail open on malformed JSON"
+seg_run 'not json{' >/dev/null && rc=0 || rc=$?
+[ "$rc" -eq 2 ] || fail_msg "run-hook.sh did not fail closed on malformed input to secret-exposure-guard.py (rc=$rc)"
 
 # === safety-warn.sh ===
 # Warns via JSON additionalContext on stdout (exit 0). Exit-0 stderr is

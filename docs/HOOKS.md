@@ -6,11 +6,32 @@ Every hook installed by claude-defaults, what it does, and how to test it. The h
 
 Every command-type hook in `settings.json` is invoked through `run-hook.sh <name> [args]` rather than referencing the script directly (the one exception is `session-heal.sh`, wired directly -- see below). This wrapper plus a `doctor.sh` self-heal step make a missing directory or a renamed/removed hook a non-event instead of a `/bin/sh: ...: No such file or directory` failure.
 
-- **`run-hook.sh` (runtime, in every hook command).** Resolves its own symlink back to the repo, so it can run the real script even when `~/.claude/hooks/<name>` is missing or dangling. It does **not** rewrite symlinks -- repairing the install is `doctor.sh`'s job, not the per-tool-call hot path. If the hook genuinely can't be found it warns on stderr and exits 0 (fails OPEN, so infrastructure breakage never blocks a tool call); a real hook's own exit code (including 2 to block) is propagated unchanged. When the skipped hook is a **security** hook (`safety-block.py`, `block-rm-rf.py`, `block-push-main.py`, `block-research-env-clobber.py`, `gate-public-review.sh`, `secret-exposure-guard.py`), or python3 is unavailable for a `.py` hook, the skip is warned loudly and is recorded by fixed category only if the private log destination can be verified -- a never-ran guard must not be silent.
+- **`run-hook.sh` (runtime, in every hook command).** Resolves its own symlink back to the repo, so it can run the real script even when `~/.claude/hooks/<name>` is missing or dangling. It does **not** rewrite symlinks -- repairing the install is `doctor.sh`'s job, not the per-tool-call hot path. A non-security hook that can't be found warns on stderr and exits 0 (fails open, so infrastructure breakage in a convenience hook never blocks a tool call); a real hook's own exit code (including 2 to block) is propagated unchanged. **Security** hooks (`safety-block.py`, `block-rm-rf.py`, `block-push-main.py`, `block-research-env-clobber.py`, `gate-public-review.sh`, `secret-exposure-guard.py`) fail **closed** on `PreToolUse`: see [Fail-closed security hooks](#fail-closed-security-hooks). Every skipped or failed security hook is warned loudly and recorded by fixed category only if the private log destination can be verified -- a never-ran guard must not be silent.
 - **`session-heal.sh` (SessionStart).** Wired **directly** (not through `run-hook.sh`) so it can rebuild the wrapper's own symlink if that is what went missing. Runs `doctor.sh --quick`, appending output to `logs/session-heal.log` for a forensic trail, and never blocks startup.
 - **`scripts/doctor.sh` (manual or via SessionStart).** Prunes dangling symlinks under the managed `hooks/`, `hooks/lib/`, `commands/`, `agents/`, and `skills/` dirs (links to vanished repo targets only; foreign links are left alone), then re-links missing content. `--quick` stops there; the default also re-merges `settings.json` from the template (collapsing any duplicated hook groups and picking up renamed hooks). Idempotent. Run it after renaming or removing a hook.
 
-Hook **content** can't be regenerated -- symlinks point into this repo, so if a repo script is deleted the wrapper degrades to a logged skip rather than an error. Re-add the script and run `scripts/doctor.sh`.
+Hook **content** can't be regenerated -- symlinks point into this repo, so if a repo script is deleted the wrapper degrades to a logged skip (non-security hooks) or a block naming the missing guard (security hooks). Re-add the script and run `scripts/doctor.sh`.
+
+## Fail-closed security hooks
+
+Claude Code lets a tool call through when a hook exits with anything other than 0 or 2, is killed, or runs past its timeout. For a guard, that means a crash or hang silently turns it off. `run-hook.sh` closes that gap for the security hooks above on `PreToolUse` (or when the payload names no event). It runs the guard with its stdin saved to a private temp dir and **blocks the call (exit 2)** with a message naming the guard when:
+
+| Failure | stderr says | Recorded tag |
+|---|---|---|
+| Script missing | `is missing (looked in ...)` | `not-found` |
+| `python3` not on PATH for a `.py` guard | `needs python3, which is not on PATH` | `not-found` |
+| Hook input is not a JSON object with `tool_input` | `was given input that is not a tool-call payload` | `bad-input` |
+| Guard runs past `CLAUDE_HOOK_TIMEOUT_SECS` (default 20 s; values outside 1-50 fall back to 20, so it always fires before Claude Code's own 60 s, which would allow the call). The guard and any processes it started are stopped | `did not finish within Ns` | `timed-out` |
+| Guard exits with a code other than 0 or 2, or dies on a signal | `exited with status N` / `was killed by signal N` | `scan-error` |
+| Guard exits 0 with stdout that starts with `{` but is not valid JSON | `printed JSON that does not parse` | `bad-output` |
+
+A guard that exits 2 without a reason gets one added, so Claude sees which guard blocked. Exit 0 passes stdout (including a `permissionDecision` JSON envelope) and stderr through unchanged, and so does every non-`PreToolUse` event, where Claude Code cannot block anyway. Non-security hooks are untouched.
+
+**Escape hatch.** To repair a broken install without being locked out, start Claude Code with `CLAUDE_HOOKS_FAIL_OPEN=1`; the wrapper then falls back to the old warn-and-continue behaviour. An agent can set that variable for its own commands too, so treat it as a repair switch, not a boundary.
+
+**Not covered.** A guard that catches its own errors and exits 0 still allows the call (`secret-exposure-guard.py` does this for internal errors, by upstream design). The wrapper cannot tell a deliberate allow from a swallowed error.
+
+**Measured** (fault matrix of 7 faults x 6 security hooks): the old wrapper blocked 6/42 and named the guard in 0/42; this one blocks and names 42/42, changes no decision on the 31-command hook corpus, and adds a median 13 ms per call. **Test:** `tests/test-hook-fail-closed.sh`.
 
 ## Hook events (Claude Code)
 
@@ -71,7 +92,7 @@ Tokenizes the command with the shared `cmdscan` parser and matches patterns agai
 
 Blocks tool calls that would print secret **values** into the transcript, while leaving secret **names** free. It covers whole-environment dumps (`printenv`, bare `env`, `export -p`), printers on dotenv and credential files (`cat .env`, `cat ~/.aws/credentials`, including the `find -exec cat`, `xargs cat` and `python3 -c "print(open('.env').read())"` forms), `echo` of a secret-named variable, `curl -v` on a request carrying a credential, and reads from secret stores such as the macOS keychain with `-w`, 1Password's `op read`, `kubectl get secret -o yaml` and cloud secret managers. Read, Edit and NotebookEdit are matched on `file_path` when it is a dotenv or credential file. Name-only reads stay allowed: `printenv | cut -d= -f1`, `grep -oE '^[A-Z_]+' .env`, `vercel env ls`, `cat .env.example`.
 
-It denies through a `permissionDecision: "deny"` JSON envelope on stdout (exit 0), so it also overrides an allow rule in `~/.claude/settings.json`. It fails **open** on bad input or an internal error, as upstream intends. The settings.json allow list no longer auto-approves `env` or `printenv`, so on a fresh install a skipped guard falls back to a prompt for those two. A human can bypass it with `CLAUDE_ALLOW_SECRET_EXPOSURE=1` inline or in the environment; an agent can type that too, so treat it as a speed bump, not a boundary.
+It denies through a `permissionDecision: "deny"` JSON envelope on stdout (exit 0), so it also overrides an allow rule in `~/.claude/settings.json`. Run directly, it fails **open** on bad input or an internal error, as upstream intends; through `run-hook.sh` a bad-input payload is blocked before it reaches the guard (see [Fail-closed security hooks](#fail-closed-security-hooks)), while an internal error still allows. The settings.json allow list no longer auto-approves `env` or `printenv`, so on a fresh install a skipped guard falls back to a prompt for those two. A human can bypass it with `CLAUDE_ALLOW_SECRET_EXPOSURE=1` inline or in the environment; an agent can type that too, so treat it as a speed bump, not a boundary.
 
 Known gaps (measured): `cat .env*` (glob), `gh auth token`, `python3 -c "...os.environ"`, `cat /proc/self/environ`, and Grep over a dotenv are not blocked.
 
