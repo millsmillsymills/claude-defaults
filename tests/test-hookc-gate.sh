@@ -5,7 +5,7 @@
 # than the guard's rules is a silent bypass. This replays the guard's own
 # CASES and PATH_CASES through the exact settings.json commands, with hookc
 # present and with it absent, and fails on any byte of difference from
-# running the guard directly.
+# running the guard through run-hook.sh without hookc.
 #
 # hookc is optional. Set HOOKC to a built binary (CI builds the pinned
 # commit); without one, only the no-hookc fallback is checked.
@@ -57,7 +57,9 @@ for tool in ("Bash", "Read", "Edit", "NotebookEdit"):
         sys.exit(f"settings.json wires no secret-exposure-guard for {tool}")
 
 env = {"PATH": "/usr/bin:/bin", "HOME": home}
-direct = ["python3", os.path.join(repo, "hooks/secret-exposure-guard.py")]
+# The reference is the guard as installed without hookc: run-hook.sh, so
+# whatever the dispatcher adds (logging, fail-closed checks) is compared too.
+direct = [os.path.join(home, ".claude/hooks/run-hook.sh"), "secret-exposure-guard.py"]
 
 
 def payload(tool, tool_input):
