@@ -230,7 +230,7 @@ def extract_tools(doc) -> list[dict]:
 
 
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
     parser.add_argument(
         "files", nargs="*", help="tools/list JSON files; '-' or none reads stdin"
     )
