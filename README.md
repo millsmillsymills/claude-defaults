@@ -58,7 +58,7 @@ Copy `settings.json` to `~/.claude/settings.json` (or merge entries into your ex
 - **alwaysThinkingEnabled: true** -- persists extended thinking across sessions. Toggle per-session with Option+T. Adds latency and cost on simple tasks; worth it for complex reasoning.
 - **permissions** -- deny rules that block reading credentials/secrets and editing shell config (see [Sandboxing](#sandboxing))
 - **cleanupPeriodDays: 30** -- defaults new installs to 30 days of conversation history. An installer upgrade keeps any existing explicit value; [review the migration first](docs/LOGGING.md#conversation-history)
-- **hooks** -- three PreToolUse Bash blockers (`block-rm-rf.sh`, `block-push-main.sh`, and `safety-block.py`'s extended destructive patterns), a PreToolUse Edit/Write sensitive-path warning, an opt-in metadata-only PostToolUse marker, SessionStart self-heal, SessionEnd cleanup, and a Stop anti-rationalization prompt. Every command hook is dispatched through `run-hook.sh` (see [Hooks](#hooks))
+- **hooks** -- three PreToolUse Bash blockers (`block-rm-rf.sh`, `block-push-main.sh`, and `safety-block.py`'s extended destructive patterns), a PreToolUse guard that denies printing secret values (`secret-exposure-guard.py`), a PreToolUse Edit/Write sensitive-path warning, an opt-in metadata-only PostToolUse marker, SessionStart self-heal, SessionEnd cleanup, and a Stop anti-rationalization prompt. Every command hook is dispatched through `run-hook.sh` (see [Hooks](#hooks))
 - **statusLine** -- points to the statusline script (see below)
 
 ### Project-level guard example
@@ -390,6 +390,7 @@ claude-defaults/
 │   ├── block-rm-rf.sh              # Block rm -rf (active)
 │   ├── block-push-main.sh          # Block push to main (active)
 │   ├── safety-block.py             # shlex-parsed destructive-command blocks (active)
+│   ├── secret-exposure-guard.py    # Deny printing secret values (vendored, active)
 │   ├── safety-warn.sh              # Warn on sensitive Edit/Write (active)
 │   ├── log-tool-calls.sh           # Legacy payload logger (manual only)
 │   ├── log-tool-metadata.py        # Opt-in coarse tool counts

@@ -97,8 +97,6 @@
       "Bash(basename:*)",
       "Bash(dirname:*)",
       "Bash(which:*)",
-      "Bash(env)",
-      "Bash(printenv:*)",
       "Bash(pwd)",
       "Bash(test:*)",
       "Bash([:*)",
@@ -174,6 +172,15 @@
           {
             "type": "command",
             "command": "$HOME/.claude/hooks/run-hook.sh gate-public-review.sh"
+          }
+        ]
+      },
+      {
+        "matcher": "Bash|Read|Edit|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$HOME/.claude/hooks/run-hook.sh secret-exposure-guard.py"
           }
         ]
       },

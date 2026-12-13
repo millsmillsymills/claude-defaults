@@ -6,7 +6,7 @@ Every hook installed by claude-defaults, what it does, and how to test it. The h
 
 Every command-type hook in `settings.json` is invoked through `run-hook.sh <name> [args]` rather than referencing the script directly (the one exception is `session-heal.sh`, wired directly -- see below). This wrapper plus a `doctor.sh` self-heal step make a missing directory or a renamed/removed hook a non-event instead of a `/bin/sh: ...: No such file or directory` failure.
 
-- **`run-hook.sh` (runtime, in every hook command).** Resolves its own symlink back to the repo, so it can run the real script even when `~/.claude/hooks/<name>` is missing or dangling. It does **not** rewrite symlinks -- repairing the install is `doctor.sh`'s job, not the per-tool-call hot path. If the hook genuinely can't be found it warns on stderr and exits 0 (fails OPEN, so infrastructure breakage never blocks a tool call); a real hook's own exit code (including 2 to block) is propagated unchanged. When the skipped hook is a **security** hook (`safety-block.py`, `block-rm-rf.py`, `block-push-main.py`, `block-research-env-clobber.py`, `gate-public-review.sh`), or python3 is unavailable for a `.py` hook, the skip is warned loudly and is recorded by fixed category only if the private log destination can be verified -- a never-ran guard must not be silent.
+- **`run-hook.sh` (runtime, in every hook command).** Resolves its own symlink back to the repo, so it can run the real script even when `~/.claude/hooks/<name>` is missing or dangling. It does **not** rewrite symlinks -- repairing the install is `doctor.sh`'s job, not the per-tool-call hot path. If the hook genuinely can't be found it warns on stderr and exits 0 (fails OPEN, so infrastructure breakage never blocks a tool call); a real hook's own exit code (including 2 to block) is propagated unchanged. When the skipped hook is a **security** hook (`safety-block.py`, `block-rm-rf.py`, `block-push-main.py`, `block-research-env-clobber.py`, `gate-public-review.sh`, `secret-exposure-guard.py`), or python3 is unavailable for a `.py` hook, the skip is warned loudly and is recorded by fixed category only if the private log destination can be verified -- a never-ran guard must not be silent.
 - **`session-heal.sh` (SessionStart).** Wired **directly** (not through `run-hook.sh`) so it can rebuild the wrapper's own symlink if that is what went missing. Runs `doctor.sh --quick`, appending output to `logs/session-heal.log` for a forensic trail, and never blocks startup.
 - **`scripts/doctor.sh` (manual or via SessionStart).** Prunes dangling symlinks under the managed `hooks/`, `hooks/lib/`, `commands/`, `agents/`, and `skills/` dirs (links to vanished repo targets only; foreign links are left alone), then re-links missing content. `--quick` stops there; the default also re-merges `settings.json` from the template (collapsing any duplicated hook groups and picking up renamed hooks). Idempotent. Run it after renaming or removing a hook.
 
@@ -66,6 +66,16 @@ Tokenizes the command with the shared `cmdscan` parser and matches patterns agai
 | Wrapped/separated payloads | any of the above inside `bash -c`/`sh -c`/`eval`, or after an unspaced `;`/`&&`/`\|` |
 
 **Test:** `bash tests/test-guard-hooks.sh`
+
+### `secret-exposure-guard.py` (PreToolUse Bash\|Read\|Edit\|NotebookEdit, deny)
+
+Blocks tool calls that would print secret **values** into the transcript, while leaving secret **names** free. It covers whole-environment dumps (`printenv`, bare `env`, `export -p`), printers on dotenv and credential files (`cat .env`, `cat ~/.aws/credentials`, including the `find -exec cat`, `xargs cat` and `python3 -c "print(open('.env').read())"` forms), `echo` of a secret-named variable, `curl -v` on a request carrying a credential, and reads from secret stores such as the macOS keychain with `-w`, 1Password's `op read`, `kubectl get secret -o yaml` and cloud secret managers. Read, Edit and NotebookEdit are matched on `file_path` when it is a dotenv or credential file. Name-only reads stay allowed: `printenv | cut -d= -f1`, `grep -oE '^[A-Z_]+' .env`, `vercel env ls`, `cat .env.example`.
+
+It denies through a `permissionDecision: "deny"` JSON envelope on stdout (exit 0), so it also overrides an allow rule in `~/.claude/settings.json`. It fails **open** on bad input or an internal error, as upstream intends. The settings.json allow list no longer auto-approves `env` or `printenv`, so on a fresh install a skipped guard falls back to a prompt for those two. A human can bypass it with `CLAUDE_ALLOW_SECRET_EXPOSURE=1` inline or in the environment; an agent can type that too, so treat it as a speed bump, not a boundary.
+
+Known gaps (measured): `cat .env*` (glob), `gh auth token`, `python3 -c "...os.environ"`, `cat /proc/self/environ`, and Grep over a dotenv are not blocked.
+
+Vendored unchanged from claude-code-safety-hooks at commit `6fe27d7` (MIT, see `docs/third-party/claude-code-safety-hooks-LICENSE`). **Test:** `python3 hooks/secret-exposure-guard.py --self-test`
 
 ### `block-research-env-clobber.py` (PreToolUse Bash\|Write, exit 2)
 
