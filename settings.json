@@ -176,11 +176,20 @@
         ]
       },
       {
-        "matcher": "Bash|Read|Edit|NotebookEdit",
+        "matcher": "Bash",
         "hooks": [
           {
             "type": "command",
-            "command": "$HOME/.claude/hooks/run-hook.sh secret-exposure-guard.py"
+            "command": "if [ -x \"$HOME/.local/bin/hookc\" ]; then exec \"$HOME/.local/bin/hookc\" -c \"$HOME/.claude/hooks/lib/hookc.toml\" secret-guard-bash -- \"$HOME/.claude/hooks/run-hook.sh\" secret-exposure-guard.py; fi; exec \"$HOME/.claude/hooks/run-hook.sh\" secret-exposure-guard.py"
+          }
+        ]
+      },
+      {
+        "matcher": "Read|Edit|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "if [ -x \"$HOME/.local/bin/hookc\" ]; then exec \"$HOME/.local/bin/hookc\" -c \"$HOME/.claude/hooks/lib/hookc.toml\" secret-guard-path -- \"$HOME/.claude/hooks/run-hook.sh\" secret-exposure-guard.py; fi; exec \"$HOME/.claude/hooks/run-hook.sh\" secret-exposure-guard.py"
           }
         ]
       },

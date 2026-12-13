@@ -1,0 +1,56 @@
+# Trigger lists for hookc (https://github.com/abhaymettu/hookc), an optional C
+# gate that settings.json puts in front of secret-exposure-guard.py when
+# ~/.local/bin/hookc exists. hookc runs the guard when a trigger matches, or on
+# any doubt (bad JSON, missing field, missing or invalid config). When nothing
+# matches it exits 0 with no output, which is exactly what the guard prints
+# for a call it allows. Without hookc installed, the guard runs on every call.
+#
+# These lists MUST stay a superset of what the guard can deny. A trigger that
+# is too narrow skips the guard silently. tests/test-hookc-gate.sh replays the
+# guard's own CASES and PATH_CASES through the gate and fails on any change.
+#
+# Derived from secret-exposure-guard.py:
+#  - "env" covers printenv, bare env, every dotenv form (.env, .env.local,
+#    env.production, --env-file=...) and vercel's "env" argument.
+#  - interpreter, printer, copier, cut, matcher and git rules all need a dotenv
+#    ("env") or a credential path (listed below), so they need no head word.
+#  - heads: set export declare typeset supabase stripe security aws gcloud
+#    kubectl echo printf curl doppler heroku vercel; op and bw as whole words.
+#  - gh secret|variable list: the guard lower-cases args, so match either word
+#    in any case.
+#  - shlex joins quoted pieces (p"rint"env -> printenv) and drops backslashes,
+#    so any quote or backslash in the command runs the guard.
+[secret-guard-bash]
+runtime = "claude-code"
+event = "pre-tool"
+tools = ["Bash"]
+field = "command"
+contains = [
+  "env", "set", "export", "declare", "typeset",
+  "vercel", "supabase", "stripe", "security", "aws", "gcloud", "kubectl",
+  "echo", "printf", "curl", "doppler", "heroku",
+  ".netrc", "_netrc", ".npmrc", ".pgpass", ".pypirc", ".dockercfg", ".git-credentials",
+  "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "client_secret", "service-account", "service_account",
+  ".pem", ".p12", ".pfx", ".jks", ".keystore",
+  "/.aws/credentials", "/.ssh/", "/.kube/config", "/.config/gh/", "/.gnupg/", "/.docker/config.json",
+]
+regex = [
+  "(^|[[:space:];|&()<>/`])(op|bw)([[:space:];|&()<>`]|$)",
+  "[Ss][Ee][Cc][Rr][Ee][Tt]|[Vv][Aa][Rr][Ii][Aa][Bb][Ll][Ee]",
+  "[\"'\\\\]",
+]
+
+# Read and Edit carry file_path. NotebookEdit carries notebook_path, so hookc
+# finds no file_path and runs the guard on every NotebookEdit call.
+[secret-guard-path]
+runtime = "claude-code"
+event = "pre-tool"
+tools = ["Read", "Edit", "NotebookEdit"]
+field = "file_path"
+contains = [
+  "env",
+  ".netrc", "_netrc", ".npmrc", ".pgpass", ".pypirc", ".dockercfg", ".git-credentials",
+  "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "client_secret", "service-account", "service_account",
+  ".pem", ".p12", ".pfx", ".jks", ".keystore",
+  "/.aws/credentials", "/.ssh/", "/.kube/config", "/.config/gh/", "/.gnupg/", "/.docker/config.json",
+]
