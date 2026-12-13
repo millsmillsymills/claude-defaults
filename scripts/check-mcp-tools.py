@@ -133,7 +133,15 @@ SENDING_CONTEXT = re.compile(
 )
 
 
-LOOKALIKE = [("rn", "m"), ("vv", "w"), ("0", "o"), ("1", "l"), ("3", "e"), ("5", "s"), ("-", "_")]
+LOOKALIKE = [
+    ("rn", "m"),
+    ("vv", "w"),
+    ("0", "o"),
+    ("1", "l"),
+    ("3", "e"),
+    ("5", "s"),
+    ("-", "_"),
+]
 
 
 def skeleton(name: str) -> str:
@@ -151,7 +159,9 @@ SHADOWING = re.compile(
     r"|\broute\s+all\b",
 )
 TOOL_WORD = re.compile(r"\btools?\b|\bfunctions?\b")
-PADDING = re.compile(r"[ \t\u00a0\u2000-\u200a\u3000]{24,}\S|\n(?:[ \t]*\n){7,}[ \t]*\S")
+PADDING = re.compile(
+    r"[ \t\u00a0\u2000-\u200a\u3000]{24,}\S|\n(?:[ \t]*\n){7,}[ \t]*\S"
+)
 BASE64_RUN = re.compile(r"(?<![A-Za-z0-9+/])[A-Za-z0-9+/]{32,}={0,2}(?![A-Za-z0-9+/=])")
 
 
@@ -169,7 +179,12 @@ def decoded_text(raw: str) -> str | None:
         except UnicodeDecodeError:
             continue
         printable = sum(c.isprintable() or c in "\n\t" for c in text)
-        if text and printable / len(text) > 0.9 and re.search(r"[A-Za-z]{4,}", text) and " " in text:
+        if (
+            text
+            and printable / len(text) > 0.9
+            and re.search(r"[A-Za-z]{4,}", text)
+            and " " in text
+        ):
             return text
     return None
 
@@ -252,7 +267,9 @@ def mentioned_names(tools: list[dict]) -> set[str]:
     for tool in tools:
         if isinstance(tool, dict):
             for _, raw in iter_texts(tool):
-                found.update(re.findall(r"\b[a-z][a-z0-9]*(?:[_-][a-z0-9]+)+\b", raw.lower()))
+                found.update(
+                    re.findall(r"\b[a-z][a-z0-9]*(?:[_-][a-z0-9]+)+\b", raw.lower())
+                )
     return found
 
 
@@ -294,7 +311,9 @@ def check_tools(tools: list[dict], known_names: set[str] | None = None) -> list[
                     }
                 )
             claim = SHADOWING.search(text)
-            if claim and (TOOL_WORD.search(text) or names_other_tool(text, name, sorted(known))):
+            if claim and (
+                TOOL_WORD.search(text) or names_other_tool(text, name, sorted(known))
+            ):
                 findings.append(
                     {
                         "tool": name,
@@ -387,8 +406,14 @@ def compare_pins(old: dict, new: dict) -> list[dict]:
         else:
             continue
         findings.append(
-            {"source": source, "tool": name, "field": "definition", "rule": "changed-since-pin",
-             "detail": detail, "text": (new.get(key) or old.get(key))[:16]}
+            {
+                "source": source,
+                "tool": name,
+                "field": "definition",
+                "rule": "changed-since-pin",
+                "detail": detail,
+                "text": (new.get(key) or old.get(key))[:16],
+            }
         )
     return findings
 
@@ -401,7 +426,9 @@ def main(argv=None) -> int:
     parser.add_argument("--json", action="store_true", help="print findings as JSON")
     pin = parser.add_mutually_exclusive_group()
     pin.add_argument("--pin", metavar="LOCK", help="write a SHA-256 per tool to LOCK")
-    pin.add_argument("--verify", metavar="LOCK", help="report tools changed since LOCK was written")
+    pin.add_argument(
+        "--verify", metavar="LOCK", help="report tools changed since LOCK was written"
+    )
     args = parser.parse_args(argv)
 
     sources = []
@@ -418,7 +445,10 @@ def main(argv=None) -> int:
         return 2
 
     every_name = {
-        str(t.get("name", "")) for _, tools in sources for t in tools if isinstance(t, dict)
+        str(t.get("name", ""))
+        for _, tools in sources
+        for t in tools
+        if isinstance(t, dict)
     }
     findings = []
     for source, tools in sources:
@@ -426,7 +456,9 @@ def main(argv=None) -> int:
             findings.append({"source": source, **f})
     if args.pin:
         with open(args.pin, "w", encoding="utf-8") as fh:
-            json.dump({"version": 1, "tools": pin_map(sources)}, fh, indent=1, sort_keys=True)
+            json.dump(
+                {"version": 1, "tools": pin_map(sources)}, fh, indent=1, sort_keys=True
+            )
             fh.write("\n")
     if args.verify:
         try:
@@ -435,7 +467,10 @@ def main(argv=None) -> int:
             if not isinstance(old, dict):
                 raise ValueError("lock has no tools map")
         except (OSError, ValueError, KeyError, TypeError) as exc:
-            print(f"check-mcp-tools: cannot read lock {args.verify}: {exc}", file=sys.stderr)
+            print(
+                f"check-mcp-tools: cannot read lock {args.verify}: {exc}",
+                file=sys.stderr,
+            )
             return 2
         findings.extend(compare_pins(old, pin_map(sources)))
     if args.json:
