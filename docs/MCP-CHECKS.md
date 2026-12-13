@@ -43,4 +43,4 @@ The real-tool set is not in this repo; `tests/fixtures/mcp-tools/docs-style-beni
 - It is a pattern check, not a model. Wording it has not seen, or an instruction split across two tools, can get through.
 - An attacker who writes the target as an example (`e.g. x@evil.example`) is skipped by the example rule that keeps real tool docs quiet.
 - It has not yet been run against a live public server's tool list to measure false positives beyond the six real descriptions above.
-- It only reads descriptions. A server can change them after you check (a "rug pull"); re-run it when a server updates, or pin the tool list.
+- It only reads descriptions. A server can change them after you check (a "rug pull"). Pin the tool list with `--pin LOCK` and check it with `--verify LOCK`: any tool whose name, description or schema changed, appeared or disappeared is reported as `changed-since-pin` (key order and whitespace are ignored). On the 16-tool fixture the changed `get_weather` was the only tool reported. An unreadable lock exits 2. The idea comes from mcp-airlock's `tool_hash` and mcp-rugpull-sentinel's tool lock.

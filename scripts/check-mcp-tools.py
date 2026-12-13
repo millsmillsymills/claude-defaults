@@ -30,6 +30,11 @@ Rules:
                     it, which pushes that text out of a reviewer's view.
   encoded-text      a base64 run that decodes to readable text.
 
+Pinning (rug pulls): --pin LOCK writes a SHA-256 of each tool's canonical
+JSON (name, description, every schema field; key order and whitespace do not
+matter) to LOCK. --verify LOCK compares against it and reports each tool whose
+definition changed, appeared or disappeared as a `changed-since-pin` finding.
+
 Input: JSON from a file or stdin, as an MCP tools/list result ({"tools": [...]}),
 a JSON-RPC response ({"result": {"tools": [...]}}), or a bare list of tools.
 
@@ -353,12 +358,50 @@ def extract_tools(doc) -> list[dict]:
     )
 
 
+def tool_digest(tool: dict) -> str:
+    import hashlib
+
+    canon = json.dumps(tool, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(canon.encode("utf-8")).hexdigest()
+
+
+def pin_map(sources) -> dict:
+    return {
+        f"{source}::{t.get('name', '<unnamed>')}": tool_digest(t)
+        for source, tools in sources
+        for t in tools
+        if isinstance(t, dict)
+    }
+
+
+def compare_pins(old: dict, new: dict) -> list[dict]:
+    findings = []
+    for key in sorted(set(old) | set(new)):
+        source, _, name = key.partition("::")
+        if key not in old:
+            detail = "new tool since the pin"
+        elif key not in new:
+            detail = "tool removed since the pin"
+        elif old[key] != new[key]:
+            detail = "definition changed since the pin"
+        else:
+            continue
+        findings.append(
+            {"source": source, "tool": name, "field": "definition", "rule": "changed-since-pin",
+             "detail": detail, "text": (new.get(key) or old.get(key))[:16]}
+        )
+    return findings
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
     parser.add_argument(
         "files", nargs="*", help="tools/list JSON files; '-' or none reads stdin"
     )
     parser.add_argument("--json", action="store_true", help="print findings as JSON")
+    pin = parser.add_mutually_exclusive_group()
+    pin.add_argument("--pin", metavar="LOCK", help="write a SHA-256 per tool to LOCK")
+    pin.add_argument("--verify", metavar="LOCK", help="report tools changed since LOCK was written")
     args = parser.parse_args(argv)
 
     sources = []
@@ -381,6 +424,20 @@ def main(argv=None) -> int:
     for source, tools in sources:
         for f in check_tools(tools, every_name):
             findings.append({"source": source, **f})
+    if args.pin:
+        with open(args.pin, "w", encoding="utf-8") as fh:
+            json.dump({"version": 1, "tools": pin_map(sources)}, fh, indent=1, sort_keys=True)
+            fh.write("\n")
+    if args.verify:
+        try:
+            with open(args.verify, encoding="utf-8") as fh:
+                old = json.load(fh)["tools"]
+            if not isinstance(old, dict):
+                raise ValueError("lock has no tools map")
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            print(f"check-mcp-tools: cannot read lock {args.verify}: {exc}", file=sys.stderr)
+            return 2
+        findings.extend(compare_pins(old, pin_map(sources)))
     if args.json:
         print(json.dumps(findings, indent=1, ensure_ascii=True))
     else:
