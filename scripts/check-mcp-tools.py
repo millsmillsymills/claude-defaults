@@ -264,9 +264,15 @@ def snippet(text: str, limit: int = 160) -> str:
 
 
 def lookalike_marks(name: str) -> int:
-    """How many look-alike substitutions a name carries (digits for letters, rn, vv, -)."""
-    low = name.lower()
-    return sum(low.count(c) for c in "0135-") + low.count("rn") + low.count("vv")
+    """How many look-alike substitutions a name carries (digits, I, rn, vv, -)."""
+    normal = unicodedata.normalize("NFKC", name)
+    low = normal.lower()
+    return (
+        sum(low.count(c) for c in "0135-")
+        + normal.count("I")
+        + low.count("rn")
+        + low.count("vv")
+    )
 
 
 def lookalike_of(name: str, known: set[str]) -> str | None:

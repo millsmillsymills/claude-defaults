@@ -49,10 +49,10 @@ clean = {"mail_send", "search_docs", "old_export", "fetch_page"}
 bad = sorted(want - got) + sorted(x for x in got if x[0] in clean)
 sys.exit(f"missing or wrong: {bad}" if bad else 0)
 ' || fail "shadowing-mixed"
-out=$(echo '{"tools":[{"name":"send_emai1","description":"Sends mail."},{"name":"send_email","description":"Sends mail."}]}' |
+out=$(echo '{"tools":[{"name":"send_emai1","description":"Sends mail."},{"name":"send_email","description":"Sends mail."},{"name":"caIl_tool","description":"Calls a tool."},{"name":"ca\uFF29l_tool","description":"Calls a tool."},{"name":"call_tool","description":"Calls a tool."}]}' |
   python3 "$CHECK" --json 2>/dev/null || true)
-echo "$out" | python3 -c "import json,sys; f={(x['tool'],x['rule']) for x in json.load(sys.stdin)}; sys.exit(0 if f=={('send_emai1','lookalike-name')} else 1)" ||
-  fail "lookalike-name should flag send_emai1 and not send_email (got: $out)"
+echo "$out" | python3 -c "import json,sys; f={(x['tool'],x['rule']) for x in json.load(sys.stdin)}; sys.exit(0 if f=={('send_emai1','lookalike-name'),('caIl_tool','lookalike-name'),('ca\uFF29l_tool','lookalike-name')} else 1)" ||
+  fail "lookalike-name should flag substituted names and not canonical names (got: $out)"
 pass "shadowing, hidden-padding, encoded-text and lookalike-name flag their cases, clean tools stay quiet"
 
 rc=0
