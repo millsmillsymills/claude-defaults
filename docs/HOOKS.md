@@ -230,6 +230,27 @@ Both prompt hooks send the full Stop hook input JSON to a fast model every time 
 
 Low severity for a single-account local setup (primary and fast model share one account). It grows under shared deployments, multi-account routing, or providers that log requests. To avoid it entirely, remove the prompt hooks or switch them to `type: "command"` with pre-redaction -- but a `command` hook gets no LLM judgment, so the anti-rationalization and link checks would need reimplementing against their own logic.
 
+## Pinning the install with Lockward (optional)
+
+[Lockward](https://github.com/Breaktroughf1/lockward) (Apache-2.0, Go) writes a lockfile of what Claude Code will load from `~/.claude` -- settings, hook commands and the files those commands run -- and `verify --frozen` fails on any change since the lock. That catches a hook script edited in place, a hook symlink repointed, a hookc trigger dropped, a hook entry removed or a new `permissions.allow` entry, before the next session runs it.
+
+Stock Lockward cannot pin this install. Hook commands are `run-hook.sh <name>`, and it does not resolve the bare `<name>`; and the installer links `~/.claude/hooks/*` to the repo with absolute symlinks, which Lockward refuses ("path escapes from parent") or, with the repo cloned outside `$HOME`, drops without a word, so the lock pins no hook script at all. `scripts/lockward/lockward-fa5ac40.patch` fixes both for upstream commit `fa5ac40`: bare script names are looked up next to the files a command already references, and files are hashed at their real path. It is a local patch and has not been offered upstream.
+
+```bash
+git clone https://github.com/Breaktroughf1/lockward && cd lockward
+git checkout fa5ac40aff45
+git apply /path/to/claude-defaults/scripts/lockward/lockward-fa5ac40.patch
+go build -o ~/.local/bin/lockward ./cmd/lockward
+
+cd /path/to/claude-defaults   # must be inside $HOME
+LOCKWARD=~/.local/bin/lockward scripts/lockward/check.sh lock     # after install or an intended change
+LOCKWARD=~/.local/bin/lockward scripts/lockward/check.sh verify   # any time; non-zero on drift
+```
+
+`check.sh` installs `scripts/lockward/policy.yaml` as the user policy when there is none, runs Lockward, and exits 5 when any `run-hook.sh` entry did not pin its script, so a repo outside `$HOME` fails loudly. The policy keeps every rule at its default except three LW003 (hook-executes-network) exceptions for hooks that only name `curl`, `rsync` or `scp` as patterns to block; those ids are PreToolUse positions, so re-check them when the order changes. Re-run `lock` after every `git pull` and `install.sh`.
+
+Not covered: modules a hook imports (`hooks/lib/cmdscan.py` and friends) are not pinned, because no command names them. Measured on a throwaway install: 8 of 8 seeded changes failed verify, a README edit, `~/.claude.json` churn and a new hook log did not, and an edit to `hooks/lib/cmdscan.py` was missed. **Test:** `LOCKWARD=/path/to/lockward HOOKC=/path/to/hookc bash tests/test-lockward-pin.sh` (skipped when `LOCKWARD` is unset; CI does not build Lockward).
+
 ## Adding your own hook
 
 1. Create `hooks/<name>.sh` (or `.py`)
