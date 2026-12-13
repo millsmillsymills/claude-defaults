@@ -180,7 +180,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "if [ -x \"$HOME/.local/bin/hookc\" ]; then exec \"$HOME/.local/bin/hookc\" -c \"$HOME/.claude/hooks/lib/hookc.toml\" secret-guard-bash -- \"$HOME/.claude/hooks/run-hook.sh\" secret-exposure-guard.py; fi; exec \"$HOME/.claude/hooks/run-hook.sh\" secret-exposure-guard.py"
+            "command": "if [ -x \"$HOME/.local/bin/hookc\" ]; then \"$HOME/.local/bin/hookc\" -c \"$HOME/.claude/hooks/lib/hookc.toml\" secret-guard-bash -- \"$HOME/.claude/hooks/run-hook.sh\" secret-exposure-guard.py; rc=$?; case $rc in 0|2) exit $rc;; esac; echo \"hookc gate failed (exit $rc); blocking\" >&2; exit 2; fi; exec \"$HOME/.claude/hooks/run-hook.sh\" secret-exposure-guard.py"
           }
         ]
       },
@@ -189,7 +189,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "if [ -x \"$HOME/.local/bin/hookc\" ]; then exec \"$HOME/.local/bin/hookc\" -c \"$HOME/.claude/hooks/lib/hookc.toml\" secret-guard-path -- \"$HOME/.claude/hooks/run-hook.sh\" secret-exposure-guard.py; fi; exec \"$HOME/.claude/hooks/run-hook.sh\" secret-exposure-guard.py"
+            "command": "if [ -x \"$HOME/.local/bin/hookc\" ]; then \"$HOME/.local/bin/hookc\" -c \"$HOME/.claude/hooks/lib/hookc.toml\" secret-guard-path -- \"$HOME/.claude/hooks/run-hook.sh\" secret-exposure-guard.py; rc=$?; case $rc in 0|2) exit $rc;; esac; echo \"hookc gate failed (exit $rc); blocking\" >&2; exit 2; fi; exec \"$HOME/.claude/hooks/run-hook.sh\" secret-exposure-guard.py"
           }
         ]
       },

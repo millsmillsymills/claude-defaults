@@ -90,6 +90,28 @@ print(f"  {len(cases) - bad}/{len(cases)} payloads identical through the setting
 sys.exit(1 if bad else 0)
 PY
 
+# A broken hookc must block, not fail open: Claude Code treats any exit other
+# than 2 as a non-blocking error and runs the tool. Swap in stand-ins that
+# crash (exit 1) and die on a signal, and expect exit 2 with no stdout.
+real_hookc="$TEST_HOME/.local/bin/hookc"
+[ -f "$real_hookc" ] && mv "$real_hookc" "$TEST_HOME/hookc.real"
+gate_cmd=$(jq -r '.hooks.PreToolUse[] | select(.matcher == "Bash") | .hooks[]
+  | select(.command | contains("secret-guard-bash")) | .command' "$TEST_HOME/.claude/settings.json")
+payload='{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"printenv"}}'
+for broken in 'exit 1' 'kill -SEGV $$'; do
+  printf '#!/bin/sh\n%s\n' "$broken" >"$real_hookc"
+  chmod +x "$real_hookc"
+  out=$(printf '%s' "$payload" | HOME="$TEST_HOME" PATH=/usr/bin:/bin /bin/sh -c "$gate_cmd" 2>/dev/null)
+  rc=$?
+  if [ "$rc" -eq 2 ] && [ -z "$out" ]; then
+    echo "  ok: hookc '$broken' blocks the call"
+  else
+    fail_msg "hookc '$broken': gate exited $rc with stdout '$out', expected 2 and none"
+  fi
+done
+rm -f "$real_hookc"
+[ -f "$TEST_HOME/hookc.real" ] && mv "$TEST_HOME/hookc.real" "$real_hookc"
+
 if [ "$fail" -eq 0 ]; then
   echo "test-hookc-gate: PASS"
 else
