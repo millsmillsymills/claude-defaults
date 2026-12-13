@@ -471,11 +471,13 @@ _CHECKS: list[tuple] = [
     (
         _is_rm_rf_protected,
         "rm -rf against /, a home root (/Users, /home, /root), ~, or $HOME. "
-        "Use trash where it exists, or delete a specific path.",
+        "Refusing; do not retry with another recursive deletion command. "
+        "Use trash for recoverable deletion, or ask the user to review the target.",
     ),
     (
         _is_sudo_rm_rf,
-        "sudo rm -rf is too dangerous. Run targeted deletes manually if needed.",
+        "sudo rm -rf is too dangerous. Refusing; do not retry with another "
+        "recursive deletion command.",
     ),
     (
         _is_dd_to_disk,
