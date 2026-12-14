@@ -92,7 +92,8 @@ def commands(node: object, event: str = "") -> list[tuple[str, str]]:
         if isinstance(cmd, str) and node.get("type", "command") == "command":
             found.append((event, cmd))
         for key, value in node.items():
-            found.extend(commands(value, key if key[:1].isupper() else event))
+            inner = key if isinstance(key, str) and key[:1].isupper() else event
+            found.extend(commands(value, inner))
     elif isinstance(node, list):
         for item in node:
             found.extend(commands(item, event))
@@ -226,7 +227,7 @@ def check(cmd: str, env: dict[str, str]) -> tuple[str, str, bool]:
 
 
 def main(argv: list[str]) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     parser.add_argument(
         "--file", help="hooks.json to check (default: $CODEX_HOME/hooks.json)"
     )
