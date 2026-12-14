@@ -22,6 +22,7 @@ TESTS=(
   tests/test-install.sh
   tests/test-private-install.sh
   tests/test-doctor.sh
+  tests/test-codex-hooks.sh
   tests/test-statusline.sh
 )
 
