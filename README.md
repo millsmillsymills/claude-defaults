@@ -386,6 +386,7 @@ claude-defaults/
 │   ├── uninstall.sh                # Reverse install, restore backup
 │   ├── validate.sh                 # Verify symlinks, log dir, hooks wired
 │   ├── doctor.sh                   # Self-heal: prune dangling symlinks, re-link, re-merge settings
+│   ├── check-codex-hooks.py        # Flag ~/.codex/hooks.json commands whose scripts are missing
 │   ├── hook-events.sh              # Canonical hook-event list (sourced by install.sh + validate.sh)
 │   ├── redact-existing-logs.py     # Retro-redact secrets in already-written logs
 │   ├── check-mcp-tools.py          # Flag MCP tool descriptions that add hidden recipients
@@ -420,6 +421,7 @@ claude-defaults/
     ├── run-all.sh                  # dispatcher
     ├── test-install.sh             # install/uninstall roundtrip
     ├── test-doctor.sh              # doctor.sh idempotency
+    ├── test-codex-hooks.sh         # Codex hooks.json missing-script check
     ├── test-hooks.sh               # per-hook assertions
     ├── test-guard-hooks.sh         # block-* / safety-block guard coverage
     ├── test-hook-resilience.sh     # dispatch + self-heal resilience
