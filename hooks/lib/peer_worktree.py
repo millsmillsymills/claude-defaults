@@ -28,8 +28,9 @@ def git_with_registration_retry(*args: str, cwd: Path | None = None) -> str:
         if delay:
             time.sleep(delay)
         result = subprocess.run(["git", *args], cwd=cwd, capture_output=True)
+        # Translations can put words or punctuation immediately after the filename.
         if result.returncode != 128 or not re.search(
-            rb"/worktrees/[^/\n]+/commondir:", result.stderr
+            rb"/worktrees/[^/\n]+/commondir(?![\w./-])", result.stderr
         ):
             break
     sys.stderr.buffer.write(result.stderr)

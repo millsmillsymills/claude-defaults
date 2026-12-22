@@ -95,6 +95,11 @@ class PeerTest(unittest.TestCase):
             self.fail(f"Peer exited {process.returncode} before startup. {error}")
         return map(Path, json.loads(line))
 
+    def finish_worker(self, process):
+        _, error = process.communicate(timeout=10)
+        self.assertEqual(process.returncode, 0, error)
+        self.assertNotIn("fatal:", error)
+
     def check_pair(self, start):
         rev = self.git("rev-parse", "HEAD", cwd=start)
         with self.launch(start) as first, self.launch(start) as second:
@@ -125,9 +130,7 @@ class PeerTest(unittest.TestCase):
             report = peers[0][1] / "report.md"
             report.write_text("review")
             for process in (first, second):
-                _, error = process.communicate(timeout=10)
-                self.assertEqual(process.returncode, 0, error)
-                self.assertNotIn("fatal:", error)
+                self.finish_worker(process)
         self.assertEqual(report.read_text(), "review")
         for _, _, scratch in peers:
             self.assertFalse(scratch.exists())
@@ -301,9 +304,7 @@ fi
 """)
         with self.launch(self.repo) as process:
             _, _, scratch, _ = self.worker_paths(process)
-            _, error = process.communicate(timeout=10)
-            self.assertEqual(process.returncode, 0, error)
-            self.assertNotIn("fatal:", error)
+            self.finish_worker(process)
         self.assertIn("/commondir", (self.base / "error").read_text())
         self.assertFalse(scratch.exists())
         self.assertEqual(self.git("status", "--porcelain", cwd=other), "")
@@ -333,15 +334,33 @@ fi
         self.assertEqual(self.git("status", "--porcelain", cwd=other), "")
         self.assertFalse(any(self.base.glob("peer-*")))
 
+    def test_translated_registration_errors(self):
+        self.intercept_git("""
+if [[ " $* " == *" worktree add "* ]]; then
+  if mkdir "$TMPDIR/italian" 2>/dev/null; then
+    echo "fatal: lettura di .git/worktrees/-/commondir non riuscita" >&2
+    exit 128
+  elif mkdir "$TMPDIR/korean" 2>/dev/null; then
+    echo "fatal: .git/worktrees/-/commondir을(를) 읽는데 실패했습니다" >&2
+    exit 128
+  fi
+fi
+""")
+        with self.launch(self.repo) as process:
+            _, _, scratch, _ = self.worker_paths(process)
+            self.finish_worker(process)
+        self.assertTrue((self.base / "korean").is_dir())
+        self.assertFalse(scratch.exists())
+
     def test_unrelated_add_failure(self):
         self.intercept_git("""
 if [[ " $* " == *" worktree add "* ]]; then
   echo attempt >> "$TMPDIR/attempts"
-  echo "fatal: cannot create worktree" >&2
+  echo "fatal: failed to read .git/worktrees/-/commondir.lock: denied" >&2
   exit 128
 fi
 """)
-        self.assertIn("fatal: cannot create worktree", self.refused())
+        self.assertIn("commondir.lock: denied", self.refused())
         self.assertEqual((self.base / "attempts").read_text(), "attempt\n")
 
     def test_existing_branch(self):
