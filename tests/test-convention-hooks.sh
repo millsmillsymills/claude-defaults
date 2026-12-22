@@ -163,8 +163,8 @@ out=$(run_d '/tmp/project/notes.txt')
 E="hooks/enforce-session-worktree.sh"
 _e_out="$(mktemp "$TMPHOME/e_out.XXXXXX")"
 
-# A throwaway git repo acts as the shared main checkout.
-E_REPO="$TMPHOME/repo"
+# Exercise main checkouts whose own path contains a worktrees component.
+E_REPO="$TMPHOME/worktrees/main repo"
 git init -q "$E_REPO" 2>/dev/null
 
 run_e() { # mode sid cwd
@@ -185,8 +185,10 @@ run_e start E1 "$E_REPO"
 
 # A second session in the same checkout gets the worktree advisory.
 run_e start E2 "$E_REPO"
-jq -e '.hookSpecificOutput.additionalContext' "$_e_out" >/dev/null 2>&1 ||
-  fail_msg "E: parallel session did not get worktree advisory"
+jq -e '.hookSpecificOutput.additionalContext |
+  contains("peer_worktree.py") and contains(".worktrees/") and
+  (contains("worktree add ../") or contains("EnterWorktree") | not)' "$_e_out" >/dev/null ||
+  fail_msg "E: parallel session did not get the checked launcher advice"
 
 # The advisory does not steal ownership; end from the owner releases it.
 run_e end E1 "$E_REPO"
@@ -197,10 +199,24 @@ run_e start E2 "$E_REPO"
 [ ! -s "$_e_out" ] || fail_msg "E: post-release claim should emit nothing"
 run_e end E2 "$E_REPO"
 
+# Two arrivals at an unclaimed primary must produce exactly one advisory.
+run_e start E4 "$E_REPO" &
+first=$!
+_e_out="$TMPHOME/other"
+run_e start E5 "$E_REPO"
+wait "$first" || fail_msg "E: concurrent start failed"
+jq -se 'length == 1' "$TMPHOME"/e_out.* "$_e_out" >/dev/null ||
+  fail_msg "E: concurrent starts did not elect one owner"
+run_e end E4 "$E_REPO"
+run_e end E5 "$E_REPO"
+
 # Outside a git repo: no marker, no output.
 run_e start E3 "$TMPHOME"
 [ -z "$(e_marker)" ] || fail_msg "E: non-repo cwd should not claim a marker"
 [ ! -s "$_e_out" ] || fail_msg "E: non-repo cwd should emit nothing"
+
+HOME="$TMPHOME" python3 tests/test_peer_worktree.py ||
+  fail_msg "E: peer worktree launcher"
 
 # === Hook F: stop-guard.sh -- re-prompt cap and background-agent wait ===
 F="hooks/stop-guard.sh"
