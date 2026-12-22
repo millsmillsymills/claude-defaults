@@ -62,20 +62,23 @@ common=$(git -C "$cwd" rev-parse --path-format=absolute --git-common-dir 2>/dev/
 toplevel=$(git -C "$cwd" rev-parse --show-toplevel 2>/dev/null) || exit 0
 [ -n "$toplevel" ] || exit 0
 
-lock_owners
-# Backstop sweep for owners that crashed without a SessionEnd (normal release is
-# the "end" mode above). Anything older than a day is certainly dead.
-find "$state_dir" -name 'worktree-owner-*' -type f -mtime +1 -delete 2>/dev/null || true
-
 key="${toplevel//[^A-Za-z0-9_-]/_}"
 marker="${state_dir}/worktree-owner-${key}"
+
+lock_owners
+# Sweep other checkouts only. This claim expires by its recorded timestamp, even with an old mtime.
+find "$state_dir" -name 'worktree-owner-*' ! -name "${marker##*/}" \
+  -type f -mtime +1 -delete 2>/dev/null || true
+
 now=$(date +%s 2>/dev/null || echo 0)
 stale=21600 # 6h: a fresh marker means another session is genuinely active
 
 owner=""
 ts=0
 if [ -f "$marker" ]; then
-  IFS=' ' read -r owner ts <"$marker" || true
+  # A readable empty marker is reclaimable. A failed read tells us nothing about ownership.
+  record=$(cat "$marker" 2>/dev/null) || exit 0
+  IFS=' ' read -r owner ts <<<"$record"
 fi
 case "$ts" in '' | *[!0-9]*) ts=0 ;; esac
 age=$((now - 10#$ts))
