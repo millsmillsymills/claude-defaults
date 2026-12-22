@@ -52,17 +52,29 @@ if [ "$mode" = "end" ]; then
 fi
 
 # --- start mode ---
-cwd=$(printf '%s' "$input" | jq -r '.cwd // ""' 2>/dev/null || echo "")
+# Command substitution would strip trailing newlines from a directory name.
+IFS= read -r -d '' cwd < <(
+  jq -j '.cwd | strings | select(index("\u0000") == null) + "\u0000"' <<<"$input" 2>/dev/null
+) || exit 0
 [ -n "$cwd" ] || exit 0
 
 # A directory named "worktrees" can occur anywhere in the checkout path.
 gitdir=$(git -C "$cwd" rev-parse --absolute-git-dir 2>/dev/null) || exit 0
 common=$(git -C "$cwd" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || exit 0
 [ "$gitdir" = "$common" ] || exit 0
-toplevel=$(git -C "$cwd" rev-parse --show-toplevel 2>/dev/null) || exit 0
-[ -n "$toplevel" ] || exit 0
 
-key="${toplevel//[^A-Za-z0-9_-]/_}"
+# Hash Git's complete output so long paths fit in one filename without losing punctuation.
+key=$(
+  git -C "$cwd" rev-parse --show-toplevel 2>/dev/null | python3 -I -S -c '
+import hashlib
+import sys
+
+root = sys.stdin.buffer.read()
+if root:
+    print(hashlib.sha256(root).hexdigest())
+' 2>/dev/null
+) || exit 0
+[ -n "$key" ] || exit 0
 marker="${state_dir}/worktree-owner-${key}"
 
 lock_owners
