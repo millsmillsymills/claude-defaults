@@ -92,6 +92,9 @@ class PeerTest(unittest.TestCase):
                 self.assertEqual(peer.resolve(), peer)
                 self.assertEqual(peer.parent, self.root)
                 self.assertEqual(self.git("rev-parse", "HEAD", cwd=peer), rev)
+                self.assertEqual(
+                    self.git("branch", "--show-current", cwd=peer), peer.name
+                )
                 self.assertEqual(self.git("status", "--porcelain", cwd=peer), "")
                 listing = self.git("worktree", "list", "--porcelain", "-z")
                 self.assertEqual(listing.split("\0").count(f"worktree {peer}"), 1)
@@ -99,6 +102,7 @@ class PeerTest(unittest.TestCase):
                 self.assertEqual(scratch.parent, self.base)
                 for private in (scratch, reports):
                     self.assertEqual(private.stat().st_mode & 0o777, 0o700)
+                self.assertEqual(output, peer.with_suffix(".output"))
                 self.assertEqual((output / "build").read_text(), "result")
                 self.git("check-ignore", "-q", str(output / "build"))
                 peers.append((peer, reports, scratch))
@@ -172,15 +176,31 @@ class PeerTest(unittest.TestCase):
         nested = self.repo / "subdir"
         nested.mkdir()
         self.before = self.snapshot()
+        paths = [self.parent, self.repo, nested, linked]
+        alias = self.parent.with_name("PARENT DIR")
+        if alias.exists() and alias.samefile(self.parent):
+            paths.extend(
+                [alias, alias / self.repo.name / nested.name, self.base / "LINKED"]
+            )
         for key in ("HOME", "TMPDIR"):
             original = self.env[key]
-            for path in (self.parent, self.repo, nested, linked):
+            for path in paths:
                 with self.subTest(key=key, path=path):
                     self.env[key] = str(path)
                     self.refused(cwd=linked)
                     self.assertFalse(self.root.exists())
                     self.assertEqual(self.git("status", "--porcelain", cwd=linked), "")
             self.env[key] = original
+
+    def test_executable_launcher(self):
+        self.assertTrue(LAUNCHER.stat().st_mode & 0o100)
+
+    def test_pool_is_a_checkout(self):
+        self.git("worktree", "add", "-q", "--detach", str(self.root))
+        before = sorted(self.root.iterdir())
+        self.refused(cwd=self.root)
+        self.assertEqual(sorted(self.root.iterdir()), before)
+        self.assertEqual(self.git("status", "--porcelain", cwd=self.root), "")
 
     def test_symlink_root(self):
         (self.repo / ".git/info/exclude").write_text("/.worktrees\n")

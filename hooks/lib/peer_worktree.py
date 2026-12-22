@@ -51,6 +51,18 @@ def primary_checkout() -> Path:
     return primary
 
 
+def inside_checkout(path: Path, checkout: Path) -> bool:
+    """Match missing registrations by name and existing ancestors by identity."""
+    if path.is_relative_to(checkout):
+        return True
+    if not checkout.exists():
+        return False
+    return any(
+        parent.exists() and parent.samefile(checkout)
+        for parent in (path, *path.parents)
+    )
+
+
 def destinations(primary: Path, name: str) -> tuple[Path, Path]:
     """Keep report and scratch directories outside every registered checkout."""
     home = Path(os.environ.get("HOME", ""))
@@ -60,24 +72,25 @@ def destinations(primary: Path, name: str) -> tuple[Path, Path]:
     temporary = Path(os.environ.get("TMPDIR") or "/tmp").resolve(strict=True)
     for row in registrations(primary):
         checkout = Path(row[0].removeprefix("worktree "))
-        if reports.is_relative_to(checkout) or temporary.is_relative_to(checkout):
+        if inside_checkout(reports, checkout) or inside_checkout(temporary, checkout):
             raise ValueError(
                 "choose HOME and TMPDIR outside the repository's checkouts"
             )
-    if temporary == primary.parent:
+    if temporary.samefile(primary.parent):
         raise ValueError(
             "choose a TMPDIR other than the parent of the primary checkout"
         )
-    if reports.is_relative_to(primary.parent):
-        relative = reports.relative_to(primary.parent)
-        if not relative.parts or not (primary.parent / relative.parts[0]).is_dir():
-            raise ValueError(
-                "the report directory would add a sibling to the primary checkout"
-            )
+    existing = next(parent for parent in reports.parents if parent.exists())
+    if existing.samefile(primary.parent):
+        raise ValueError(
+            "the report directory would add a sibling to the primary checkout"
+        )
     return reports, temporary
 
 
 def check_ignored(primary: Path, name: str) -> None:
+    if os.path.lexists(primary / ".worktrees/.git"):
+        raise ValueError("the .worktrees directory is itself a checkout")
     if git("ls-files", "-z", "--", ".worktrees", cwd=primary):
         raise ValueError("the primary checkout tracks files under .worktrees")
     for path in (".worktrees/", f".worktrees/{name}", f".worktrees/{name}.output"):
