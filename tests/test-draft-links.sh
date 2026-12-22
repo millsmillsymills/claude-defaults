@@ -102,6 +102,7 @@ Review comment 2:
 Current PR description:
 Issue description:
 Post-merge checks:
+Split it (only if you go with the split):
 The POST request:
 Open draft PRs right now:
 Message queue contents:

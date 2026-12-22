@@ -30,7 +30,8 @@ DRAFTING = re.compile(
     rf"\b(?:draft(?:s|ed)?(?! (?:PR|pull|issue)s?\b)"
     rf"|(?:suggested|proposed|revised|updated|new) (?:{CHANNEL} )?{TEXT}"
     rf"|(?:to|ready to) (?:paste|post|send)"
-    rf"|(?:paste|post|send|reply with|with|add) (?:this|the)(?: (?:{CHANNEL} )?{TEXT})?(?= |:|\*|$)"
+    rf"|(?:paste|post|send|reply with) (?:this|the)(?: (?:{CHANNEL} )?{TEXT})?(?= |:|\*|$)"
+    rf"|(?:with|add) (?:this|the) (?:{CHANNEL} )?{TEXT}"
     rf"|here(?:['\u2019]s| is) (?:the|a|your) (?:{CHANNEL} )?"
     rf"(?:reply|message|comment|post|dm|e-?mail))\b",
     re.I,
