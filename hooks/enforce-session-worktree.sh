@@ -17,7 +17,7 @@
 # a hard block keyed on liveness would wrongly lock out a legitimate solo
 # session, which is worse. Errs toward worktrees on purpose. Sessions already in
 # a linked worktree, or outside any git repo, are never touched. See docs/HOOKS.md.
-set -uo pipefail
+set -euo pipefail
 
 mode="${1:-start}"
 input=$(cat 2>/dev/null || true)
@@ -43,10 +43,10 @@ fi
 cwd=$(printf '%s' "$input" | jq -r '.cwd // ""' 2>/dev/null || echo "")
 [ -n "$cwd" ] || exit 0
 
-# Must be inside a git repo's MAIN working tree. A linked worktree's git-dir is
-# under .git/worktrees/ -- such a session is already isolated, so leave it alone.
-gitdir=$(git -C "$cwd" rev-parse --git-dir 2>/dev/null) || exit 0
-case "$gitdir" in *"/worktrees/"*) exit 0 ;; esac
+# A directory named "worktrees" can occur anywhere in the checkout path.
+gitdir=$(git -C "$cwd" rev-parse --absolute-git-dir 2>/dev/null) || exit 0
+common=$(git -C "$cwd" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || exit 0
+[ "$gitdir" = "$common" ] || exit 0
 toplevel=$(git -C "$cwd" rev-parse --show-toplevel 2>/dev/null) || exit 0
 [ -n "$toplevel" ] || exit 0
 
@@ -59,7 +59,13 @@ marker="${state_dir}/worktree-owner-${key}"
 now=$(date +%s 2>/dev/null || echo 0)
 stale=21600 # 6h: a fresh marker means another session is genuinely active
 
-claim() { printf '%s %s\n' "$sid" "$now" >"$marker" 2>/dev/null || true; }
+# Publish a complete marker in one step if two sessions arrive together.
+pending=$(mktemp "$state_dir/.owner.XXXXXXXX" 2>/dev/null) || exit 0
+trap 'rm -f "$pending"' EXIT
+printf '%s %s\n' "$sid" "$now" >"$pending" || exit 0
+if ln "$pending" "$marker" 2>/dev/null; then
+  exit 0
+fi
 
 if [ -f "$marker" ]; then
   owner=$(cut -d' ' -f1 "$marker" 2>/dev/null || echo "")
@@ -68,11 +74,18 @@ if [ -f "$marker" ]; then
   age=$((now - ts))
   # Reclaim if we already own it, the owner field is empty, or it is stale.
   if [ "$owner" = "$sid" ] || [ -z "$owner" ] || [ "$age" -gt "$stale" ] || [ "$age" -lt 0 ]; then
-    claim
+    mv -f "$pending" "$marker" 2>/dev/null || true
     exit 0
   fi
   # Fresh marker held by a different, live session -> this is a parallel one.
-  reason="A parallel Claude session already owns this checkout (${toplevel}). Standing user instruction: parallel sessions MUST work in their own git worktree. Before ANY Edit/Write, create and switch to your own worktree -- e.g. \`git worktree add ../$(basename "$toplevel")-<branch> -b <branch>\` (or the EnterWorktree tool) -- and do all file work there; do NOT edit this shared main checkout. If you are certain no other session is active, delete ${marker} and proceed."
+  reason=$(
+    cat <<'ADVICE'
+Another session owns this checkout. Do not edit here. From a separate terminal in the repository,
+run `python3 -B "$HOME/.claude/hooks/lib/peer_worktree.py" review claude`. Work only in the
+verified checkout under .worktrees/ in the primary clone. Stop if the launcher fails.
+Write reports to $CLAUDE_REPORT_DIR, scratch files to $TMPDIR and build output to $CLAUDE_OUTPUT_DIR.
+ADVICE
+  )
   if command -v jq >/dev/null 2>&1; then
     jq -nc --arg c "$reason" \
       '{hookSpecificOutput:{hookEventName:"SessionStart",additionalContext:$c}}'
@@ -80,6 +93,4 @@ if [ -f "$marker" ]; then
   exit 0
 fi
 
-# No marker -> this session is the primary owner of the main checkout.
-claim
 exit 0
