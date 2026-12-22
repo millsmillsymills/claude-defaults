@@ -239,19 +239,21 @@ SessionEnd.
 
 Inline prompt-type hook in `settings.json`. Sends Claude's final response to a fast model that returns `{"ok": false, "reason": "..."}` or `{"ok": true}`. If rejected, Claude must continue.
 
-To tune: edit the `prompt` field in `settings.json` `hooks.Stop[0].hooks[0]`.
+To tune: edit the `prompt` field in `settings.json` `hooks.Stop[0].hooks[0]`. Also add the old handler to `scripts/managed-hook-migrations.json`; the settings merge matches handlers by exact content, so an edited prompt otherwise leaves the old copy installed beside the new one.
 
-### Link-check Stop hook (`type: "prompt"`)
+### `stop-check-draft-links.py` (Stop, command, exit 2)
 
-Second inline prompt-type hook (`hooks.Stop[0].hooks[1]`). Rejects a final response that names a GitHub PR/issue/release/discussion, a Linear issue/project/document, or a Notion page without a URL, when the URL can be built or looked up. Strictest on drafted messages for other people (Slack posts, emails, status updates, PR/issue comments). In those drafts it also wants each link behind the item's label as a markdown link, `[api-server 385](url)` rather than `385: ... https://...`, with the repository name in GitHub labels. Bare URLs pass inside code blocks, commit messages, shell commands, plain-text email, and outside drafted messages. The rejection reason tells Claude how to get each URL (`gh ... --json url`, Linear `get_issue`, Notion search). Commit SHAs, branch names, file paths, and items Claude says it could not find a URL for pass.
+Re-prompts when a draft in Claude's final response names a GitHub PR, issue or discussion, a Linear issue, or a Notion page and the draft has no URL for it. Claude's own replies to the user are never checked, including the text around a draft.
 
-The prompt tells the model to treat the response as data and to fill only the item list into a fixed reason, which limits what text quoted in a response can push back to Claude. It sees only `last_assistant_message`, so a message Claude already sent through a tool earlier in the turn is not checked. Re-prompts are capped by `stop-guard.sh`.
+- **What counts as a draft.** A code block (untagged, or tagged as text, Markdown or Slack) or a quote block that the lines above it introduce as one, such as `Slack reply:`, `Linear update for ENG-123:` or `Paste this in the thread:`. Unfenced text is not checked, because nothing marks where the draft ends and Claude's own words resume. Commit messages, command output and quoted messages from other people are not drafts.
+- **What needs a link.** `PR #184`, `issue 12`, `owner/repo#5`, `ENG-123`, and a titled Notion page (`the Billing Guide Notion page`). Closing keywords (`Fixes #12`) and identifiers such as `SHA-256` pass. An item also passes when the response says a link for it could not be found.
+- **Labels.** In quoted drafts other than email, a bare GitHub or Linear URL is sent back to become a label link, `[api-server 385](url)`.
 
-To change the prompt, also add the old handler to `scripts/managed-hook-migrations.json`; the settings merge matches handlers by exact content, so an edited prompt otherwise leaves the old copy installed beside the new one.
+The reason repeats item names from the draft, with Notion titles quoted and cut off at 80 characters or 8 words. It sees only `last_assistant_message`, so a message Claude already sent through a tool is not checked. Input it cannot read allows the stop with a note on stderr. Re-prompts are capped by `stop-guard.sh`. **Test:** `bash tests/test-draft-links.sh`.
 
 ### `stop-guard.sh` (Stop, command, exit 0)
 
-Bounds the other Stop hooks. It returns `{"continue": false, "stopReason": ...}`, which ends the turn even when a sibling Stop hook blocks (checked against the CLI: a sibling hook's exit 2 ran once and the turn ended). The sibling hooks still run, including both fast-model calls; only their result is overridden. Two cases:
+Bounds the other Stop hooks. It returns `{"continue": false, "stopReason": ...}`, which ends the turn even when a sibling Stop hook blocks (checked against the CLI: a sibling hook's exit 2 ran once and the turn ended). The sibling hooks still run, including the fast-model call; only their result is overridden. Two cases:
 
 - **Re-prompt cap.** The Stop hooks have re-prompted Claude 4 times in a row. The count lives in `~/.claude/state/stop-reprompts-<session_id>`: a stop with `stop_hook_active: false` resets it to 0, and each stop with `stop_hook_active: true` adds 1, whether or not Claude called tools in between.
 - **Waiting on a background agent.** `background_tasks` lists a `subagent` or `workflow` whose status is `running` or `pending` (any case). The response that ends that turn is not checked; the agent's completion notification wakes Claude, and the checks run on the response at the next stop. Background shell and monitor tasks, and unknown statuses, do not count. `stop-check-clean-repo.sh` applies the same test and holds its once-per-session nudge until no agent is running.
@@ -262,9 +264,9 @@ To change the cap, edit `MAX_REPROMPTS` and the env value together. **Test:** `b
 
 ### Prompt hook privacy
 
-Both prompt hooks send the full Stop hook input JSON to a fast model every time Claude finishes responding: the final response, `cwd`, `transcript_path`, background task commands, and scheduled-wakeup prompts. The link-check hook places it with `$ARGUMENTS`; the anti-rationalization hook has no placeholder, so Claude Code appends it. Redaction (`_log_core.redact_value`) runs only in the JSONL logging path -- it never touches the Stop-hook channel. If Claude echoes a secret in its response (e.g. a connection URL surfaced while debugging), or a background command line carries one, that text reaches the fast model unredacted.
+The anti-rationalization hook sends the full Stop hook input JSON to a fast model every time Claude finishes responding: the final response, `cwd`, `transcript_path`, background task commands, and scheduled-wakeup prompts. The prompt has no `$ARGUMENTS` placeholder, so Claude Code appends it. Redaction (`_log_core.redact_value`) runs only in the JSONL logging path -- it never touches the Stop-hook channel. If Claude echoes a secret in its response (e.g. a connection URL surfaced while debugging), or a background command line carries one, that text reaches the fast model unredacted.
 
-Low severity for a single-account local setup (primary and fast model share one account). It grows under shared deployments, multi-account routing, or providers that log requests. To avoid it entirely, remove the prompt hooks or switch them to `type: "command"` with pre-redaction -- but a `command` hook gets no LLM judgment, so the anti-rationalization and link checks would need reimplementing against their own logic.
+Low severity for a single-account local setup (primary and fast model share one account). It grows under shared deployments, multi-account routing, or providers that log requests. To avoid it entirely, remove the prompt hook or switch it to `type: "command"` with pre-redaction -- but a `command` hook gets no LLM judgment, so the check would need reimplementing against its own logic.
 
 ## Pinning the install with Lockward (optional)
 

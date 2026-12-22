@@ -438,15 +438,10 @@ f_stops || fail_msg "F: unwritable counter on a re-prompt did not end the turn"
 run_f '../evil' false '[]'
 [ -f "$TMPHOME/.claude/state/stop-reprompts-___evil" ] || fail_msg "F: did not sanitize sid into state dir"
 
-# settings.json wires stop-guard.sh into Stop, and Stop[0].hooks[1] is the
-# link-check prompt that docs/HOOKS.md names by index.
+# settings.json wires stop-guard.sh into Stop.
 jq -e '[.hooks.Stop[].hooks[] | select(.type == "command")
         | .command | test("[ /]stop-guard\\.sh$")] | any' settings.json >/dev/null ||
   fail_msg "F: settings.json hooks.Stop does not run stop-guard.sh"
-jq -e '.hooks.Stop[0].hooks[1] | .type == "prompt"
-       and (.prompt | contains("links the GitHub, Linear, and Notion items"))' \
-  settings.json >/dev/null ||
-  fail_msg "F: settings.json hooks.Stop[0].hooks[1] is not the link-check prompt"
 
 echo "convention-hooks: checks ran"
 [ "$fail" -eq 0 ] || {
