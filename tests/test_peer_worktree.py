@@ -378,14 +378,15 @@ fi
             WAIT_FOR
             + """
 if [[ " $* " == *" worktree add "* ]]; then
-  if mkdir "$TMPDIR/first" 2>/dev/null; then
+  if [[ $PEER_NUMBER == 1 ]]; then
     wait_for second
     "$REAL_GIT" "$@"
     "$REAL_GIT" rev-parse --absolute-git-dir > "$TMPDIR/admin"
     touch "$TMPDIR/ready"
     wait_for restored
     exit 0
-  elif mkdir "$TMPDIR/second" 2>/dev/null; then
+  elif [[ ! -f $TMPDIR/restored ]]; then
+    touch "$TMPDIR/second"
     wait_for ready
     file="$(cat "$TMPDIR/admin")/commondir"
     cp "$file" "$TMPDIR/saved"
