@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager, suppress
 import json
 import os
 from pathlib import Path
-import select
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 LAUNCHER = Path(__file__).resolve().parents[1] / "hooks/lib/peer_worktree.py"
@@ -24,6 +26,20 @@ output = Path(os.environ["CLAUDE_OUTPUT_DIR"])
 print(json.dumps([os.getcwd(), os.environ["CLAUDE_REPORT_DIR"], str(scratch), str(output)]),
       flush=True)
 sys.stdin.read()
+"""
+WAIT_FOR = """
+wait_for() {
+  for ((i = 0; i < 500; i++)); do
+    if [[ -e $TMPDIR/$1 ]]; then return; fi
+    if [[ -f $TMPDIR/failed ]]; then
+      echo "Peer failed while waiting for $1" >&2
+      exit 1
+    fi
+    sleep 0.01
+  done
+  echo "Timed out waiting for $1" >&2
+  exit 1
+}
 """
 
 
@@ -73,38 +89,89 @@ class PeerTest(unittest.TestCase):
         self.assertEqual(self.snapshot(), self.before)
         self.assertEqual(self.before[-1], "")
 
-    def launch(self, start):
-        return subprocess.Popen(
-            [sys.executable, "-B", LAUNCHER, "review", sys.executable, "-c", WORKER],
-            cwd=start,
-            env=self.env,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-        )
+    def launch(self, start, number):
+        command = [
+            sys.executable,
+            "-B",
+            LAUNCHER,
+            "review",
+            sys.executable,
+            "-c",
+            WORKER,
+        ]
+        # Files let a peer finish even if its diagnostic would fill a pipe.
+        with (
+            (self.base / f"{number}.out").open("wb") as output,
+            (self.base / f"{number}.err").open("wb") as error,
+        ):
+            return subprocess.Popen(
+                command,
+                cwd=start,
+                env=dict(self.env, PEER_NUMBER=str(number)),
+                stdin=subprocess.PIPE,
+                stdout=output,
+                stderr=error,
+                start_new_session=True,
+            )
 
-    def worker_paths(self, process):
-        assert process.stdout is not None
-        if not select.select([process.stdout], [], [], 10)[0]:
-            process.kill()
-            self.fail("Timed out waiting for the peer worker")
-        line = process.stdout.readline()
-        if not line:
-            _, error = process.communicate(timeout=10)
-            self.fail(f"Peer exited {process.returncode} before startup. {error}")
-        return tuple(map(Path, json.loads(line)))
+    def wait_for_startup(self, processes, deadline):
+        outputs = [self.base / f"{n}.out" for n in range(1, len(processes) + 1)]
+        while time.monotonic() < deadline:
+            if any(process.poll() is not None for process in processes):
+                (self.base / "failed").touch()
+                break
+            lines = [output.read_bytes() for output in outputs]
+            if all(line.endswith(b"\n") for line in lines):
+                return [tuple(map(Path, json.loads(line))) for line in lines]
+            time.sleep(0.01)
+        return []
 
-    def finish_worker(self, process):
-        _, error = process.communicate(timeout=10)
-        self.assertEqual(process.returncode, 0, error)
-        self.assertNotIn("fatal:", error)
+    def stop_workers(self, processes, deadline):
+        timed_out = []
+        for process in processes:
+            assert process.stdin is not None
+            process.stdin.close()
+        for number, process in enumerate(processes, 1):
+            try:
+                process.wait(timeout=max(0, deadline - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                timed_out.append(number)
+                # A stuck Git shim or worker can outlive the launcher.
+                with suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGKILL)
+                process.wait()
+        return timed_out
+
+    @contextmanager
+    def workers(self, start, count=1, *, timeout=10):
+        deadline = time.monotonic() + timeout
+        processes = []
+        try:
+            for number in range(1, count + 1):
+                processes.append(self.launch(start, number))
+            peers = self.wait_for_startup(processes, deadline)
+            if peers:
+                yield peers
+        finally:
+            timed_out = self.stop_workers(processes, deadline)
+
+        outcomes = []
+        if timed_out:
+            outcomes.append(f"Timed out after {timeout}s waiting for peers {timed_out}")
+        for n, process in enumerate(processes, 1):
+            error = (self.base / f"{n}.err").read_text(errors="replace")
+            started = (self.base / f"{n}.out").read_bytes().endswith(b"\n")
+            when = "after startup" if started else "before startup"
+            outcomes.append(f"Peer {n} exited {process.returncode} {when}. {error}")
+        diagnostic = "\n".join(outcomes)
+        if timed_out or not peers or any(process.returncode for process in processes):
+            self.fail(diagnostic)
+        self.assertNotIn("fatal:", diagnostic)
 
     def check_pair(self, start):
         rev = self.git("rev-parse", "HEAD", cwd=start)
-        with self.launch(start) as first, self.launch(start) as second:
-            # Listing while either peer is registering can hit an empty commondir.
-            peers = [self.worker_paths(process) for process in (first, second)]
+        # Listing while either peer is registering can hit an empty commondir.
+        with self.workers(start, 2) as peers:
             listing = self.git("worktree", "list", "--porcelain", "-z").split("\0")
             for peer, reports, scratch, output in peers:
                 self.assertEqual(peer.resolve(), peer)
@@ -128,14 +195,61 @@ class PeerTest(unittest.TestCase):
             # Both commands are waiting for EOF while this process writes a report.
             report = peers[0][1] / "report.md"
             report.write_text("review")
-            for process in (first, second):
-                self.finish_worker(process)
         self.assertEqual(report.read_text(), "review")
         for _, _, scratch, _ in peers:
             self.assertFalse(scratch.exists())
 
     def test_parallel(self):
         self.check_pair(self.repo)
+
+    def check_startup_failure(self, failing):
+        self.env["FAILING"] = str(failing)
+        self.intercept_git(
+            WAIT_FOR
+            + """
+if [[ " $* " == *" worktree add "* ]]; then
+  if [[ $PEER_NUMBER == "$FAILING" ]]; then
+    wait_for ready
+    echo "forced add failure" >&2
+    exit 1
+  fi
+  touch "$TMPDIR/ready"
+  wait_for restored
+fi
+"""
+        )
+        with self.assertRaises(AssertionError) as failure:
+            self.check_pair(self.repo)
+        message = str(failure.exception)
+        self.assertIn(
+            f"Peer {failing} exited 1 before startup. forced add failure", message
+        )
+        self.assertIn(
+            f"Peer {3 - failing} exited 1 before startup. Peer failed while waiting for restored",
+            message,
+        )
+
+    def test_first_peer_fails(self):
+        self.check_startup_failure(1)
+
+    def test_second_peer_fails(self):
+        self.check_startup_failure(2)
+
+    def test_stalled_peers(self):
+        self.intercept_git("""
+if [[ -n ${PEER_NUMBER:-} ]]; then
+  exec sleep 30
+fi
+""")
+        with self.assertRaises(AssertionError) as failure:
+            with self.workers(self.repo, 2, timeout=1):
+                self.fail("Unexpected startup")
+        message = str(failure.exception)
+        self.assertIn("Timed out after 1s waiting for peers [1, 2]", message)
+        for number in (1, 2):
+            self.assertIn(
+                f"Peer {number} exited {-signal.SIGKILL} before startup", message
+            )
 
     def linked_checkout(self):
         start = self.root / "existing checkout"
@@ -253,24 +367,19 @@ class PeerTest(unittest.TestCase):
 
     def test_overlapping_registrations(self):
         start = self.linked_checkout()
-        self.intercept_git("""
-wait_for() {
-  for ((i = 0; i < 500; i++)); do
-    if [[ -f $1 ]]; then return; fi
-    sleep 0.01
-  done
-  echo "Timed out waiting for $1" >&2
-  exit 1
-}
+        self.intercept_git(
+            WAIT_FOR
+            + """
 if [[ " $* " == *" worktree add "* ]]; then
   if mkdir "$TMPDIR/first" 2>/dev/null; then
+    wait_for second
     "$REAL_GIT" "$@"
     "$REAL_GIT" rev-parse --absolute-git-dir > "$TMPDIR/admin"
     touch "$TMPDIR/ready"
-    wait_for "$TMPDIR/restored"
+    wait_for restored
     exit 0
   elif mkdir "$TMPDIR/second" 2>/dev/null; then
-    wait_for "$TMPDIR/ready"
+    wait_for ready
     file="$(cat "$TMPDIR/admin")/commondir"
     cp "$file" "$TMPDIR/saved"
     : > "$file"
@@ -282,7 +391,8 @@ if [[ " $* " == *" worktree add "* ]]; then
     exit "$status"
   fi
 fi
-""")
+"""
+        )
         self.check_linked_pair(start)
         self.assertIn("/commondir", (self.base / "error").read_text())
 
@@ -301,9 +411,8 @@ if [[ $1 == worktree && $2 == list && ! -f $TMPDIR/error ]]; then
   exit "$status"
 fi
 """)
-        with self.launch(self.repo) as process:
-            _, _, scratch, _ = self.worker_paths(process)
-            self.finish_worker(process)
+        with self.workers(self.repo) as peers:
+            _, _, scratch, _ = peers[0]
         self.assertIn("/commondir", (self.base / "error").read_text())
         self.assertFalse(scratch.exists())
         self.assertEqual(self.git("status", "--porcelain", cwd=other), "")
@@ -345,9 +454,8 @@ if [[ " $* " == *" worktree add "* ]]; then
   fi
 fi
 """)
-        with self.launch(self.repo) as process:
-            _, _, scratch, _ = self.worker_paths(process)
-            self.finish_worker(process)
+        with self.workers(self.repo) as peers:
+            _, _, scratch, _ = peers[0]
         self.assertTrue((self.base / "korean").is_dir())
         self.assertFalse(scratch.exists())
 
