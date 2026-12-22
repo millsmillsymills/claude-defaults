@@ -34,7 +34,7 @@ allow "notes about a draft" $'I fixed two problems in the draft:\n\nPR #90 was n
 allow "label then a list" $'Changes to the Slack draft:\n\n- PR #90 is now first'
 allow "label then a list of steps" $'Slack draft:\n\n1. Paste it in the PR #90 thread'
 allow "closing words after an unfenced draft" $'Slack draft:\n\nthe fix is up\n\nI left PR #90 out. Want it added?'
-allow "greets the user" $'Hi Andy,\n\nPR #90 is merged and ENG-25 is done.'
+allow "greets the user" $'Hi Alex,\n\nPR #90 is merged and ENG-25 is done.'
 allow "received message" $'Sam\'s Slack message says:\n\n> PR #90 broke login'
 allow "review comment" $'The review comment on the PR:\n\n> See issue #12 for the reason'
 allow "script output" "I updated the comment in the script; it now prints:"$'\n\n'"$FENCE"$'\n#184 open ENG-4\n'"$FENCE"
@@ -102,6 +102,30 @@ Review comment 2:
 Current PR description:
 Issue description:
 Post-merge checks:
+To post the comment, run:
+Paste this into settings.json:
+Paste this into the config:
+Paste this into Claude:
+Paste this into a new chat:
+I replaced the comment with this text:
+Add this note to the README:
+Here's the reply we got from support:
+Here's the email you got:
+Here's the comment that triggered it:
+Here's the comment I'm addressing:
+Latest reply:
+The bot reply:
+API reply:
+Slack message (from Sam):
+Slack message (already sent):
+Left out of the draft:
+Not in the draft:
+I checked the draft against:
+Sources for the draft:
+Files drafted:
+Drafts still unsent:
+Draft ADR:
+Nothing to post:
 Split it (only if you go with the split):
 The POST request:
 Open draft PRs right now:

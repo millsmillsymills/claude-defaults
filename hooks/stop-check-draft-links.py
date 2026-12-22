@@ -31,7 +31,7 @@ DRAFTING = re.compile(
     rf"|(?:suggested|proposed|revised|updated|new) (?:{CHANNEL} )?{TEXT}"
     rf"|(?:to|ready to) (?:paste|post|send)"
     rf"|(?:paste|post|send|reply with) (?:this|the)(?: (?:{CHANNEL} )?{TEXT})?(?= |:|\*|$)"
-    rf"|(?:with|add) (?:this|the) (?:{CHANNEL} )?{TEXT}"
+    rf"|with (?:this|the) (?:{CHANNEL} )?(?!text){TEXT}"
     rf"|here(?:['\u2019]s| is) (?:the|a|your) (?:{CHANNEL} )?"
     rf"(?:reply|message|comment|post|dm|e-?mail))\b",
     re.I,
@@ -45,6 +45,13 @@ NOT_OUTGOING = re.compile(
     rf"\b(?:{TEXT} (?:from|by)|sent (?:this|me|you)|(?:says?|said|wrote|writes|reads)\s*:|"
     r"commit|squash|codex|chatgpt|crontab|terminal|shell|session|prompt|agent|"
     r"claude code|(?:checked|tested|ran) with|output|prints?|returns?)\b"
+    r"|\brun[\s*_]*:|\b(?:we|you|i) got\b|\balready sent\b|\(from\b"
+    r"|\b(?:in|of|for|against|from) the draft\b(?! (?:reply|message|comment)\b)"
+    r"|\bdraft against\b|\bfiles? drafted\b|\bdrafts still\b|\bto the (?:readme|changelog)\b"
+    r"|\bdraft (?:plan|adr|spec)\b|\bnothing to (?:paste|post|send)\b|\bthings to send\b"
+    r"|\binto (?:a new chat|claude|cursor|the (?:config|file)|`?[\w./~-]+\.\w{2,5}\b)"
+    r"|\b(?:latest|their|his|her|bot|server|api|support) reply\b"
+    r"|\bhere(?:['\u2019]s| is) the \w+ (?:that \w+ed\b|i['\u2019]m )"
     r"|\b(?:says?|said|wrote|writes|reads|asked|replied)[\s*_]*:"
     rf"|\w['\u2019]s (?:{CHANNEL} )?{TEXT}\b(?! (?:to|for)\b)",
     re.I,
