@@ -93,7 +93,7 @@ class PeerTest(unittest.TestCase):
         if not line:
             _, error = process.communicate(timeout=10)
             self.fail(f"Peer exited {process.returncode} before startup. {error}")
-        return map(Path, json.loads(line))
+        return tuple(map(Path, json.loads(line)))
 
     def finish_worker(self, process):
         _, error = process.communicate(timeout=10)
@@ -103,9 +103,10 @@ class PeerTest(unittest.TestCase):
     def check_pair(self, start):
         rev = self.git("rev-parse", "HEAD", cwd=start)
         with self.launch(start) as first, self.launch(start) as second:
-            peers = []
-            for process in (first, second):
-                peer, reports, scratch, output = self.worker_paths(process)
+            # Listing while either peer is registering can hit an empty commondir.
+            peers = [self.worker_paths(process) for process in (first, second)]
+            listing = self.git("worktree", "list", "--porcelain", "-z").split("\0")
+            for peer, reports, scratch, output in peers:
                 self.assertEqual(peer.resolve(), peer)
                 self.assertEqual(peer.parent, self.root)
                 self.assertEqual(self.git("rev-parse", "HEAD", cwd=peer), rev)
@@ -113,8 +114,7 @@ class PeerTest(unittest.TestCase):
                     self.git("branch", "--show-current", cwd=peer), peer.name
                 )
                 self.assertEqual(self.git("status", "--porcelain", cwd=peer), "")
-                listing = self.git("worktree", "list", "--porcelain", "-z")
-                self.assertEqual(listing.split("\0").count(f"worktree {peer}"), 1)
+                self.assertEqual(listing.count(f"worktree {peer}"), 1)
                 self.assertEqual(reports, self.home / ".claude/artifacts" / peer.name)
                 self.assertEqual(scratch.parent, self.base)
                 for private in (scratch, reports):
@@ -122,7 +122,6 @@ class PeerTest(unittest.TestCase):
                 self.assertEqual(output, peer.with_suffix(".output"))
                 self.assertEqual((output / "build").read_text(), "result")
                 self.git("check-ignore", "-q", str(output / "build"))
-                peers.append((peer, reports, scratch))
 
             for left, right in zip(*peers):
                 self.assertNotEqual(left, right)
@@ -132,7 +131,7 @@ class PeerTest(unittest.TestCase):
             for process in (first, second):
                 self.finish_worker(process)
         self.assertEqual(report.read_text(), "review")
-        for _, _, scratch in peers:
+        for _, _, scratch, _ in peers:
             self.assertFalse(scratch.exists())
 
     def test_parallel(self):
