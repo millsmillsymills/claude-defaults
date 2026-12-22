@@ -175,7 +175,7 @@ run_e() { # mode sid cwd [output]
 e_marker() { find "$TMPHOME/.claude/state" -name 'worktree-owner-*' 2>/dev/null | head -1; }
 
 check_e_unreadable() {
-  local marker="$1" mode
+  local marker="$1" checkout="$2" mode
   cp "$marker" "$TMPHOME/original" || fail_msg "E: could not save the owner marker"
   chmod 000 "$marker" || fail_msg "E: could not restrict the owner marker"
   [ -w "${marker%/*}" ] || fail_msg "E: state directory must be writable"
@@ -183,7 +183,7 @@ check_e_unreadable() {
     fail_msg "E: could still read the mode 000 marker"
   fi
   for mode in start end; do
-    run_e "$mode" E2 "$E_REPO" || fail_msg "E: peer $mode failed on unreadable marker"
+    run_e "$mode" E2 "$checkout" || fail_msg "E: peer $mode failed on unreadable marker"
     [ -n "$(find "$marker" -type f -perm 000 -print 2>/dev/null)" ] ||
       fail_msg "E: peer $mode removed the marker or changed mode 000"
   done
@@ -202,11 +202,16 @@ run_e start E1 "$E_REPO"
 
 if [ "$EUID" -ne 0 ]; then
   e_claim=$(e_marker)
-  check_e_unreadable "$e_claim"
+  check_e_unreadable "$e_claim" "$E_REPO"
   # The sweep sees the file's mtime, but the claim inside is still fresh.
+  e_other="$TMPHOME/other repo"
+  git init -q "$e_other" || fail_msg "E: could not create another checkout"
   e_old="$TMPHOME/.claude/state/worktree-owner-abandoned"
-  touch -t 200001010000 "$e_claim" "$e_old" || fail_msg "E: could not age the markers"
-  check_e_unreadable "$e_claim"
+  printf 'abandoned 1\n' >"$e_old" || fail_msg "E: could not seed an expired marker"
+  touch -t 200001010000 "$e_claim" || fail_msg "E: could not age the owner marker"
+  check_e_unreadable "$e_claim" "$E_REPO"
+  touch -t 200001010000 "$e_old" || fail_msg "E: could not age the abandoned marker"
+  check_e_unreadable "$e_claim" "$e_other"
   [ ! -e "$e_old" ] || fail_msg "E: sweep left an abandoned checkout's marker"
 else
   echo "SKIP: unreadable owner marker requires a non-root user"

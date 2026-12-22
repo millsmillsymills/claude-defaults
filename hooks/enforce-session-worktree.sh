@@ -66,9 +66,9 @@ key="${toplevel//[^A-Za-z0-9_-]/_}"
 marker="${state_dir}/worktree-owner-${key}"
 
 lock_owners
-# Sweep other checkouts only. This claim expires by its recorded timestamp, even with an old mtime.
+# Only sweep readable markers from other checkouts. The current claim has its own timestamp.
 find "$state_dir" -name 'worktree-owner-*' ! -name "${marker##*/}" \
-  -type f -mtime +1 -delete 2>/dev/null || true
+  -type f -mtime +1 -exec test -r {} \; -delete 2>/dev/null || true
 
 now=$(date +%s 2>/dev/null || echo 0)
 stale=21600 # 6h: a fresh marker means another session is genuinely active
