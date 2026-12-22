@@ -167,9 +167,9 @@ _e_out="$(mktemp "$TMPHOME/e_out.XXXXXX")"
 E_REPO="$TMPHOME/worktrees/main repo"
 git init -q "$E_REPO" 2>/dev/null
 
-run_e() { # mode sid cwd
+run_e() { # mode sid cwd [output]
   jq -nc --arg s "$2" --arg d "$3" '{session_id:$s, cwd:$d}' |
-    HOME="$TMPHOME" bash "$E" "$1" >"$_e_out" 2>/dev/null
+    HOME="$TMPHOME" bash "$E" "$1" >"${4:-$_e_out}" 2>/dev/null
 }
 
 e_marker() { find "$TMPHOME/.claude/state" -name 'worktree-owner-*' 2>/dev/null | head -1; }
@@ -199,16 +199,47 @@ run_e start E2 "$E_REPO"
 [ ! -s "$_e_out" ] || fail_msg "E: post-release claim should emit nothing"
 run_e end E2 "$E_REPO"
 
-# Two arrivals at an unclaimed primary must produce exactly one advisory.
-run_e start E4 "$E_REPO" &
-first=$!
-_e_out="$TMPHOME/other"
-run_e start E5 "$E_REPO"
-wait "$first" || fail_msg "E: concurrent start failed"
-jq -se 'length == 1' "$TMPHOME"/e_out.* "$_e_out" >/dev/null ||
-  fail_msg "E: concurrent starts did not elect one owner"
-run_e end E4 "$E_REPO"
-run_e end E5 "$E_REPO"
+check_e_release() {
+  local marker="$2" owner="$3" other="$4"
+  cp "$marker" "$TMPHOME/claimed" || fail_msg "E: $1 could not save the marker"
+  run_e end "$other" "$E_REPO" || fail_msg "E: $1 peer end failed"
+  cmp -s "$TMPHOME/claimed" "$marker" || fail_msg "E: $1 peer changed the owner marker"
+  run_e end "$owner" "$E_REPO" || fail_msg "E: $1 owner end failed"
+  [ -z "$(e_marker)" ] || fail_msg "E: $1 owner did not release the marker"
+}
+
+check_e_owner() {
+  local marker="$2" owner other
+  owner=$(cut -d' ' -f1 "$marker")
+  case "$owner" in
+  E4) other=E5 ;;
+  E5) other=E4 ;;
+  *)
+    fail_msg "E: $1 starts left no valid owner"
+    return
+    ;;
+  esac
+  [ ! -s "$TMPHOME/$owner" ] || fail_msg "E: $1 owner received output"
+  jq -se 'length == 1 and (.[0].hookSpecificOutput |
+    .hookEventName == "SessionStart" and (.additionalContext | contains("peer_worktree.py")))' \
+    "$TMPHOME/$other" >/dev/null || fail_msg "E: $1 peer should receive one advisory"
+
+  check_e_release "$1" "$marker" "$owner" "$other"
+}
+
+check_e_pair() {
+  local first
+  run_e start E4 "$E_REPO" "$TMPHOME/E4" &
+  first=$!
+  run_e start E5 "$E_REPO" "$TMPHOME/E5" || fail_msg "E: $1 start failed"
+  wait "$first" || fail_msg "E: $1 background start failed"
+  check_e_owner "$1" "$(e_marker)"
+}
+
+check_e_pair unclaimed
+run_e start old "$E_REPO"
+printf 'old 1\n' >"$(e_marker)" || fail_msg "E: could not expire the marker"
+check_e_pair expired
 
 # Outside a git repo: no marker, no output.
 run_e start E3 "$TMPHOME"

@@ -162,9 +162,13 @@ Commands choose where to write, so pass these paths to tools that need an explic
 
 The first session in the primary checkout claims `~/.claude/state/worktree-owner-<repo>`.
 For six hours, other sessions starting there receive the command above in `additionalContext`.
-SessionEnd releases the owner's marker. The hook only advises. It skips linked checkouts
-and directories outside Git. It cannot verify paths that `EnterWorktree`, `wt switch` or
-the subagent isolation setting select independently.
+SessionEnd releases the owner's marker. Both hooks use Python 3 to lock the state directory
+while they check or change ownership. If two sessions find an expired marker, one claims it
+and the other gets the advisory. If the hook cannot acquire the lock within five seconds,
+it skips the ownership check and leaves the markers alone.
+
+The hook only advises. It skips linked checkouts and directories outside Git. It cannot verify
+paths that `EnterWorktree`, `wt switch` or the subagent isolation setting select independently.
 
 Run `bash tests/test-convention-hooks.sh` to exercise the launcher with local commands.
 
