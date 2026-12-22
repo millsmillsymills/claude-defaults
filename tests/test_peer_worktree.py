@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import select
 import shutil
 import subprocess
 import sys
@@ -38,9 +39,10 @@ class PeerTest(unittest.TestCase):
         self.root = self.repo / ".worktrees"
         self.repo.mkdir(parents=True)
         self.env = dict(
-            os.environ,
+            {k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
             HOME=str(self.home),
             TMPDIR=str(self.base),
+            LC_ALL="C",
             GIT_CONFIG_GLOBAL=os.devnull,
             GIT_CONFIG_NOSYSTEM="1",
             GIT_AUTHOR_NAME="Test",
@@ -78,17 +80,33 @@ class PeerTest(unittest.TestCase):
             env=self.env,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
         )
+
+    def worker_paths(self, process):
+        assert process.stdout is not None
+        if not select.select([process.stdout], [], [], 10)[0]:
+            process.kill()
+            self.fail("Timed out waiting for the peer worker")
+        line = process.stdout.readline()
+        if not line:
+            _, error = process.communicate(timeout=10)
+            self.fail(f"Peer exited {process.returncode} before startup. {error}")
+        return tuple(map(Path, json.loads(line)))
+
+    def finish_worker(self, process):
+        _, error = process.communicate(timeout=10)
+        self.assertEqual(process.returncode, 0, error)
+        self.assertNotIn("fatal:", error)
 
     def check_pair(self, start):
         rev = self.git("rev-parse", "HEAD", cwd=start)
         with self.launch(start) as first, self.launch(start) as second:
-            peers = []
-            for process in (first, second):
-                assert process.stdout is not None
-                paths = json.loads(process.stdout.readline())
-                peer, reports, scratch, output = map(Path, paths)
+            # Listing while either peer is registering can hit an empty commondir.
+            peers = [self.worker_paths(process) for process in (first, second)]
+            listing = self.git("worktree", "list", "--porcelain", "-z").split("\0")
+            for peer, reports, scratch, output in peers:
                 self.assertEqual(peer.resolve(), peer)
                 self.assertEqual(peer.parent, self.root)
                 self.assertEqual(self.git("rev-parse", "HEAD", cwd=peer), rev)
@@ -96,8 +114,7 @@ class PeerTest(unittest.TestCase):
                     self.git("branch", "--show-current", cwd=peer), peer.name
                 )
                 self.assertEqual(self.git("status", "--porcelain", cwd=peer), "")
-                listing = self.git("worktree", "list", "--porcelain", "-z")
-                self.assertEqual(listing.split("\0").count(f"worktree {peer}"), 1)
+                self.assertEqual(listing.count(f"worktree {peer}"), 1)
                 self.assertEqual(reports, self.home / ".claude/artifacts" / peer.name)
                 self.assertEqual(scratch.parent, self.base)
                 for private in (scratch, reports):
@@ -105,7 +122,6 @@ class PeerTest(unittest.TestCase):
                 self.assertEqual(output, peer.with_suffix(".output"))
                 self.assertEqual((output / "build").read_text(), "result")
                 self.git("check-ignore", "-q", str(output / "build"))
-                peers.append((peer, reports, scratch))
 
             for left, right in zip(*peers):
                 self.assertNotEqual(left, right)
@@ -113,23 +129,31 @@ class PeerTest(unittest.TestCase):
             report = peers[0][1] / "report.md"
             report.write_text("review")
             for process in (first, second):
-                process.communicate(timeout=10)
-                self.assertEqual(process.returncode, 0)
+                self.finish_worker(process)
         self.assertEqual(report.read_text(), "review")
-        for _, _, scratch in peers:
+        for _, _, scratch, _ in peers:
             self.assertFalse(scratch.exists())
 
     def test_parallel(self):
         self.check_pair(self.repo)
 
-    def test_from_linked(self):
+    def linked_checkout(self):
         start = self.root / "existing checkout"
         self.git("worktree", "add", "-q", "-b", "existing", str(start))
         self.git("commit", "--allow-empty", "-qm", "Linked change", cwd=start)
+        return start
+
+    def check_linked_pair(self, start):
+        revision = self.git("rev-parse", "HEAD", cwd=start)
         (start / "subdir").mkdir()
         self.check_pair(start / "subdir")
+        self.assertEqual(self.git("rev-parse", "HEAD", cwd=start), revision)
+        self.assertEqual(self.git("branch", "--show-current", cwd=start), "existing")
         self.assertFalse((start / ".worktrees").exists())
         self.assertEqual(self.git("status", "--porcelain", cwd=start), "")
+
+    def test_from_linked(self):
+        self.check_linked_pair(self.linked_checkout())
 
     def test_detached(self):
         self.git("switch", "-q", "--detach")
@@ -149,6 +173,7 @@ class PeerTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("peer worktree", result.stderr)
         self.assertFalse(sentinel.exists())
+        return result.stderr
 
     def test_requires_ignore(self):
         (self.repo / ".gitignore").write_text("")
@@ -225,6 +250,127 @@ class PeerTest(unittest.TestCase):
             + '\nexec "$REAL_GIT" "$@"\n'
         )
         shim.chmod(0o700)
+
+    def test_overlapping_registrations(self):
+        start = self.linked_checkout()
+        self.intercept_git("""
+wait_for() {
+  for ((i = 0; i < 500; i++)); do
+    if [[ -f $1 ]]; then return; fi
+    sleep 0.01
+  done
+  echo "Timed out waiting for $1" >&2
+  exit 1
+}
+if [[ " $* " == *" worktree add "* ]]; then
+  if mkdir "$TMPDIR/first" 2>/dev/null; then
+    "$REAL_GIT" "$@"
+    "$REAL_GIT" rev-parse --absolute-git-dir > "$TMPDIR/admin"
+    touch "$TMPDIR/ready"
+    wait_for "$TMPDIR/restored"
+    exit 0
+  elif mkdir "$TMPDIR/second" 2>/dev/null; then
+    wait_for "$TMPDIR/ready"
+    file="$(cat "$TMPDIR/admin")/commondir"
+    cp "$file" "$TMPDIR/saved"
+    : > "$file"
+    status=0
+    "$REAL_GIT" "$@" 2>"$TMPDIR/error" || status=$?
+    mv "$TMPDIR/saved" "$file"
+    touch "$TMPDIR/restored"
+    cat "$TMPDIR/error" >&2
+    exit "$status"
+  fi
+fi
+""")
+        self.check_linked_pair(start)
+        self.assertIn("/commondir", (self.base / "error").read_text())
+
+    def test_incomplete_registration_during_list(self):
+        other = self.linked_checkout()
+        admin = Path(self.git("rev-parse", "--absolute-git-dir", cwd=other))
+        self.env["COMMON"] = str(admin / "commondir")
+        self.intercept_git("""
+if [[ $1 == worktree && $2 == list && ! -f $TMPDIR/error ]]; then
+  cp "$COMMON" "$TMPDIR/saved"
+  : > "$COMMON"
+  status=0
+  "$REAL_GIT" "$@" 2>"$TMPDIR/error" || status=$?
+  mv "$TMPDIR/saved" "$COMMON"
+  cat "$TMPDIR/error" >&2
+  exit "$status"
+fi
+""")
+        with self.launch(self.repo) as process:
+            _, _, scratch, _ = self.worker_paths(process)
+            self.finish_worker(process)
+        self.assertIn("/commondir", (self.base / "error").read_text())
+        self.assertFalse(scratch.exists())
+        self.assertEqual(self.git("status", "--porcelain", cwd=other), "")
+
+    def test_persistent_registration_error(self):
+        other = self.root / "other"
+        self.git("worktree", "add", "-q", "--detach", str(other))
+        admin = Path(self.git("rev-parse", "--absolute-git-dir", cwd=other))
+        common = admin / "commondir"
+        saved = common.read_bytes()
+        self.env["COMMON"] = str(common)
+        self.intercept_git("""
+if [[ " $* " == *" worktree add "* ]]; then
+  : > "$COMMON"
+  echo attempt >> "$TMPDIR/attempts"
+fi
+""")
+        try:
+            error = self.refused()
+            self.assertIn(str(common), error)
+            self.assertEqual(error.count(str(common)), 1)
+            attempts = (self.base / "attempts").read_text().splitlines()
+            self.assertGreater(len(attempts), 1)
+            self.assertLessEqual(len(attempts), 10)
+        finally:
+            common.write_bytes(saved)
+        self.assertEqual(self.git("status", "--porcelain", cwd=other), "")
+        self.assertFalse(any(self.base.glob("peer-*")))
+
+    def test_translated_registration_errors(self):
+        self.intercept_git("""
+if [[ " $* " == *" worktree add "* ]]; then
+  if mkdir "$TMPDIR/italian" 2>/dev/null; then
+    echo "fatal: lettura di .git/worktrees/-/commondir non riuscita" >&2
+    exit 128
+  elif mkdir "$TMPDIR/korean" 2>/dev/null; then
+    echo "fatal: .git/worktrees/-/commondir을(를) 읽는데 실패했습니다" >&2
+    exit 128
+  fi
+fi
+""")
+        with self.launch(self.repo) as process:
+            _, _, scratch, _ = self.worker_paths(process)
+            self.finish_worker(process)
+        self.assertTrue((self.base / "korean").is_dir())
+        self.assertFalse(scratch.exists())
+
+    def test_unrelated_add_failure(self):
+        self.intercept_git("""
+if [[ " $* " == *" worktree add "* ]]; then
+  echo attempt >> "$TMPDIR/attempts"
+  echo "fatal: failed to read .git/worktrees/-/commondir.lock: denied" >&2
+  exit 128
+fi
+""")
+        self.assertIn("commondir.lock: denied", self.refused())
+        self.assertEqual((self.base / "attempts").read_text(), "attempt\n")
+
+    def test_existing_branch(self):
+        self.intercept_git("""
+if [[ $1 == check-ignore && ${!#} == .worktrees/?* && ${!#} != *.output ]]; then
+  path=${!#}
+  "$REAL_GIT" branch "${path##*/}"
+fi
+""")
+        self.assertIn("already exists", self.refused())
+        self.assertFalse(any(self.root.glob("*/.git")))
 
     def test_collision_with_empty_directory(self):
         self.intercept_git("""

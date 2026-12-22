@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 from private_paths import directory, require_stable_parent
 
@@ -21,8 +22,26 @@ def git(*args: str, cwd: Path | None = None) -> str:
     return os.fsdecode(result.stdout).removesuffix("\n")
 
 
+def git_with_registration_retry(*args: str, cwd: Path | None = None) -> str:
+    """Retry a Git scan that caught another worktree writing its commondir."""
+    for delay in (0, 0.025, 0.05, 0.1, 0.2, 0.4):
+        if delay:
+            time.sleep(delay)
+        result = subprocess.run(["git", *args], cwd=cwd, capture_output=True)
+        # Translations can put words or punctuation immediately after the filename.
+        if result.returncode != 128 or not re.search(
+            rb"/worktrees/[^/\n]+/commondir(?![\w./-])", result.stderr
+        ):
+            break
+    sys.stderr.buffer.write(result.stderr)
+    result.check_returncode()
+    return os.fsdecode(result.stdout).removesuffix("\n")
+
+
 def registrations(cwd: Path) -> list[list[str]]:
-    listing = git("worktree", "list", "--porcelain", "-z", cwd=cwd)
+    listing = git_with_registration_retry(
+        "worktree", "list", "--porcelain", "-z", cwd=cwd
+    )
     return [row.split("\0") for row in listing.split("\0\0") if row]
 
 
@@ -157,16 +176,11 @@ def create_peer(primary: Path, peer: Path, revision: str):
         with reserve(peer, pool) as fd:
             os.fchdir(fd)
             os.environ["PWD"] = str(peer)
-            git(
-                f"--git-dir={primary / '.git'}",
-                "worktree",
-                "add",
-                "-q",
-                "--no-checkout",
-                "-b",
-                peer.name,
-                ".",
-                revision,
+            git_dir = f"--git-dir={primary / '.git'}"
+            # A failed worktree add -b can leave the new branch behind.
+            git(git_dir, "branch", peer.name, revision)
+            git_with_registration_retry(
+                git_dir, "worktree", "add", "-q", "--no-checkout", ".", peer.name
             )
             verify(primary, peer, fd, revision)
             git("read-tree", "-m", "-u", revision)
