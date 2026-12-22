@@ -154,8 +154,10 @@ and again before it runs the command. If a check fails, stop and inspect `git wo
 The launcher leaves existing checkouts in place. A failed launch can leave a reservation or branch.
 
 Use `$CLAUDE_REPORT_DIR` for reports. It points to a private directory under `~/.claude/artifacts/`.
-The launcher removes its private `$TMPDIR` when the command exits. Put build output in
-`$CLAUDE_OUTPUT_DIR`, the ignored `<primary>/.worktrees/<session>.output` directory.
+Keep reports and temporary files outside registered checkouts. The launcher refuses destinations
+that would create a sibling of the primary clone. It removes its private `$TMPDIR` on command exit.
+Write build output to `$CLAUDE_OUTPUT_DIR`. Git ignores this directory at
+`<primary>/.worktrees/<session>.output`.
 Commands choose where to write, so pass these paths to tools that need an explicit destination.
 
 The first session in the primary checkout claims `~/.claude/state/worktree-owner-<repo>`.

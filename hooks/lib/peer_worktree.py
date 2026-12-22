@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -50,6 +51,32 @@ def primary_checkout() -> Path:
     return primary
 
 
+def destinations(primary: Path, name: str) -> tuple[Path, Path]:
+    """Keep report and scratch directories outside every registered checkout."""
+    home = Path(os.environ.get("HOME", ""))
+    if not home.is_absolute() or home.resolve(strict=True) != home:
+        raise ValueError("set HOME to a physical absolute directory")
+    reports = home / ".claude/artifacts" / name
+    temporary = Path(os.environ.get("TMPDIR") or "/tmp").resolve(strict=True)
+    for row in registrations(primary):
+        checkout = Path(row[0].removeprefix("worktree "))
+        if reports.is_relative_to(checkout) or temporary.is_relative_to(checkout):
+            raise ValueError(
+                "choose HOME and TMPDIR outside the repository's checkouts"
+            )
+    if temporary == primary.parent:
+        raise ValueError(
+            "choose a TMPDIR other than the parent of the primary checkout"
+        )
+    if reports.is_relative_to(primary.parent):
+        relative = reports.relative_to(primary.parent)
+        if not relative.parts or not (primary.parent / relative.parts[0]).is_dir():
+            raise ValueError(
+                "the report directory would add a sibling to the primary checkout"
+            )
+    return reports, temporary
+
+
 def check_ignored(primary: Path, name: str) -> None:
     if git("ls-files", "-z", "--", ".worktrees", cwd=primary):
         raise ValueError("the primary checkout tracks files under .worktrees")
@@ -67,6 +94,20 @@ def check_path(path: Path, fd: int) -> None:
         path.lstat(), os.fstat(fd)
     ):
         raise ValueError(f"reserved directory changed at {path}")
+    if os.fstat(fd).st_mode & 0o077:
+        raise PermissionError(f"directory is no longer private at {path}")
+
+
+@contextmanager
+def reserve(path: Path, parent: int):
+    """Keep the first observed directory identity until the command exits."""
+    os.mkdir(path.name, 0o700, dir_fd=parent)
+    created = os.stat(path.name, dir_fd=parent, follow_symlinks=False)
+    with directory(path.name, parent=parent) as fd:
+        if not os.path.samestat(created, os.fstat(fd)):
+            raise ValueError(f"directory changed during reservation at {path}")
+        check_path(path, fd)
+        yield fd
 
 
 def verify(primary: Path, peer: Path, fd: int, revision: str) -> None:
@@ -79,12 +120,14 @@ def verify(primary: Path, peer: Path, fd: int, revision: str) -> None:
     common = git("rev-parse", "--path-format=absolute", "--git-common-dir")
     if common != str(primary / ".git"):
         raise ValueError("worktree belongs to a different repository")
-    if git("symbolic-ref", "HEAD") != f"refs/heads/{peer.name}":
-        raise ValueError("unexpected worktree branch")
     key = f"worktree {peer}"
     rows = [r[:3] for r in registrations(primary) if r[0] == key]
     if rows != [[key, f"HEAD {revision}", f"branch refs/heads/{peer.name}"]]:
         raise ValueError("unexpected peer registration, branch or revision")
+    if git("symbolic-ref", "HEAD") != f"refs/heads/{peer.name}":
+        raise ValueError("unexpected worktree branch")
+    if git("rev-parse", "--verify", "HEAD") != revision:
+        raise ValueError("worktree revision changed during registration")
     check_path(peer, fd)
 
 
@@ -98,11 +141,9 @@ def create_peer(primary: Path, peer: Path, revision: str):
     ):
         require_stable_parent(root)
         require_stable_parent(pool)
-        os.mkdir(peer.name, 0o700, dir_fd=pool)
-        with directory(peer.name, parent=pool) as fd:
+        with reserve(peer, pool) as fd:
             os.fchdir(fd)
             os.environ["PWD"] = str(peer)
-            check_path(peer, fd)
             git(
                 f"--git-dir={primary / '.git'}",
                 "worktree",
@@ -116,23 +157,35 @@ def create_peer(primary: Path, peer: Path, revision: str):
             )
             verify(primary, peer, fd, revision)
             git("read-tree", "-m", "-u", revision)
-            os.mkdir(f"{peer.name}.output", 0o700, dir_fd=pool)
-            yield fd
+            with reserve(peer.with_suffix(".output"), pool) as output_fd:
+                yield fd, output_fd
 
 
-def report_directory(name: str) -> Path:
-    home = Path(os.environ.get("HOME", ""))
-    if not home.is_absolute() or home.resolve(strict=True) != home:
-        raise ValueError("set HOME to an absolute directory")
-    with directory(home) as root:
+@contextmanager
+def report_directory(path: Path):
+    """Reserve private report storage without following installed directory links."""
+    with directory(os.environ["HOME"]) as root:
         require_stable_parent(root)
         with directory(".claude", parent=root, create=True) as claude:
             require_stable_parent(claude)
             with directory("artifacts", parent=claude, create=True) as artifacts:
                 if os.fstat(artifacts).st_mode & 0o077:
                     raise PermissionError("make ~/.claude/artifacts private first")
-                os.mkdir(name, 0o700, dir_fd=artifacts)
-    return home / ".claude/artifacts" / name
+                with reserve(path, artifacts) as fd:
+                    yield fd
+
+
+@contextmanager
+def scratch_directory(temporary: Path):
+    """Keep the scratch directory open through handoff and verify it before cleanup."""
+    scratch = Path(tempfile.mkdtemp(dir=temporary, prefix="peer-"))
+    with directory(scratch) as fd:
+        try:
+            yield scratch, fd
+        finally:
+            # Never clean a replacement if the command moved its temporary directory.
+            check_path(scratch, fd)
+            shutil.rmtree(scratch)
 
 
 def launch(label: str, command: list[str]) -> int:
@@ -143,31 +196,27 @@ def launch(label: str, command: list[str]) -> int:
         )
     primary = primary_checkout()
     revision = git("rev-parse", "--verify", "HEAD")
-    temporary = Path(os.environ.get("TMPDIR") or "/tmp").resolve(strict=True)
-    if temporary.is_relative_to(primary) or temporary == primary.parent:
-        raise ValueError(
-            "choose a temporary directory outside the checkout and its parent"
-        )
     name = f"{label}-{secrets.token_hex(6)}"
+    reports, temporary = destinations(primary, name)
     peer = primary / ".worktrees" / name
     output = peer.with_suffix(".output")
     with (
-        create_peer(primary, peer, revision) as fd,
-        tempfile.TemporaryDirectory(dir=temporary, prefix="peer-") as scratch,
+        create_peer(primary, peer, revision) as (fd, output_fd),
+        report_directory(reports) as report_fd,
+        scratch_directory(temporary) as (scratch, scratch_fd),
     ):
-        reports = report_directory(name)
         env = dict(
             os.environ,
             CLAUDE_REPORT_DIR=str(reports),
             CLAUDE_OUTPUT_DIR=str(output),
-            TMPDIR=scratch,
+            TMPDIR=str(scratch),
         )
-        with directory(reports) as report_fd, directory(output) as output_fd:
-            check_ignored(primary, name)
-            verify(primary, peer, fd, revision)
-            check_path(reports, report_fd)
-            check_path(output, output_fd)
-            return subprocess.run(command, env=env).returncode
+        check_ignored(primary, name)
+        verify(primary, peer, fd, revision)
+        check_path(reports, report_fd)
+        check_path(output, output_fd)
+        check_path(scratch, scratch_fd)
+        return subprocess.run(command, env=env).returncode
 
 
 if __name__ == "__main__":

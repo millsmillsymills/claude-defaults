@@ -166,6 +166,22 @@ class PeerTest(unittest.TestCase):
         self.refused(name="../escape")
         self.assertFalse(self.root.exists())
 
+    def test_destinations_inside_checkout(self):
+        linked = self.base / "linked"
+        self.git("worktree", "add", "-q", "--detach", str(linked))
+        nested = self.repo / "subdir"
+        nested.mkdir()
+        self.before = self.snapshot()
+        for key in ("HOME", "TMPDIR"):
+            original = self.env[key]
+            for path in (self.parent, self.repo, nested, linked):
+                with self.subTest(key=key, path=path):
+                    self.env[key] = str(path)
+                    self.refused(cwd=linked)
+                    self.assertFalse(self.root.exists())
+                    self.assertEqual(self.git("status", "--porcelain", cwd=linked), "")
+            self.env[key] = original
+
     def test_symlink_root(self):
         (self.repo / ".git/info/exclude").write_text("/.worktrees\n")
         self.root.symlink_to(self.home)
@@ -203,6 +219,24 @@ fi
             self.git("worktree", "list", "--porcelain").count("worktree "), 1
         )
 
+    def test_duplicate_primary(self):
+        self.intercept_git("""
+if [[ " $* " == *" worktree list "* ]]; then
+  "$REAL_GIT" "$@"
+fi
+""")
+        self.refused()
+        self.assertFalse(self.root.exists())
+
+    def test_ignore_lost_before_launch(self):
+        self.intercept_git("""
+if [[ $1 == check-ignore && -d .worktrees ]]; then
+  exit 1
+fi
+""")
+        self.refused()
+        self.assertTrue(any(self.root.glob("*/.gitignore")))
+
     def test_swapped_reservation(self):
         self.intercept_git("""
 if [[ " $* " == *" worktree add "* ]]; then
@@ -214,6 +248,43 @@ fi
         self.assertTrue(any(p.is_symlink() for p in self.root.iterdir()))
         self.assertFalse((self.home / ".git").exists())
         self.assertFalse(any(self.root.glob("*/.gitignore")))
+
+    def test_branch_changed_at_registration_check(self):
+        self.intercept_git("""
+if [[ " $* " == *" worktree list "* && -d .worktrees ]]; then
+  "$REAL_GIT" "$@"
+  "$REAL_GIT" -C "$(dirname .worktrees/review-*/.git)" symbolic-ref HEAD refs/heads/other
+  exit 0
+fi
+""")
+        self.refused()
+        self.assertTrue(any(self.root.glob("*/.git")))
+        self.assertFalse(any(self.root.glob("*/.gitignore")))
+
+    def test_registration_changed_after_checkout(self):
+        self.intercept_git("""
+if [[ $1 == read-tree ]]; then
+  "$REAL_GIT" "$@"
+  "$REAL_GIT" symbolic-ref HEAD refs/heads/other
+  exit 0
+fi
+""")
+        self.refused()
+        self.assertTrue(any(self.root.glob("*/.gitignore")))
+
+    def test_replaced_scratch(self):
+        self.intercept_git("""
+if [[ " $* " == *" worktree list "* ]]; then
+  for path in "$TMPDIR"/peer-*; do
+    if [[ -d $path && ! -L $path ]]; then
+      mv "$path" "$HOME/saved"
+      ln -s "$HOME" "$path"
+    fi
+  done
+fi
+""")
+        self.refused()
+        self.assertTrue((self.home / "saved").is_dir())
 
 
 if __name__ == "__main__":
