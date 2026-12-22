@@ -139,7 +139,12 @@ class PeerTest(unittest.TestCase):
                 # A stuck Git shim or worker can outlive the launcher.
                 with suppress(ProcessLookupError):
                     os.killpg(process.pid, signal.SIGKILL)
-                process.wait()
+
+        # Signal every stalled group before sharing one second to collect exits.
+        reap_by = time.monotonic() + 1
+        for number in timed_out:
+            with suppress(subprocess.TimeoutExpired):
+                processes[number - 1].wait(timeout=max(0, reap_by - time.monotonic()))
         return timed_out
 
     @contextmanager
@@ -162,7 +167,9 @@ class PeerTest(unittest.TestCase):
             error = (self.base / f"{n}.err").read_text(errors="replace")
             started = (self.base / f"{n}.out").read_bytes().endswith(b"\n")
             when = "after startup" if started else "before startup"
-            outcomes.append(f"Peer {n} exited {process.returncode} {when}. {error}")
+            code = process.returncode
+            status = "not reaped" if code is None else f"exited {code}"
+            outcomes.append(f"Peer {n} {status} {when}. {error}")
         diagnostic = "\n".join(outcomes)
         if timed_out or not peers or any(process.returncode for process in processes):
             self.fail(diagnostic)
