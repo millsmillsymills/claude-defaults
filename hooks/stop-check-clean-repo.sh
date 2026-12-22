@@ -9,6 +9,10 @@
 set -uo pipefail
 
 input=$(cat)
+# hunt-leg sets HUNT_LEG=1 in its unattended legs; the supervisor that launched
+# the leg decides what its workdir commits, so a nudge would only make it commit.
+[ "${HUNT_LEG:-}" = 1 ] && exit 0
+
 cwd=$(printf '%s' "$input" | jq -r '.cwd // ""' 2>/dev/null || echo "")
 sid=$(printf '%s' "$input" | jq -r '.session_id // ""' 2>/dev/null || echo "")
 transcript=$(printf '%s' "$input" | jq -r '.transcript_path // ""' 2>/dev/null || echo "")
