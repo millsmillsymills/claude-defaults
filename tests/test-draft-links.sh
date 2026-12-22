@@ -86,6 +86,64 @@ reject "PR #18." "an excuse for PR #184 does not cover PR #18" \
   "Could not find a link for PR #184."$'\n\nSlack draft:\n\n'"$FENCE"$'\nPR #18 is up\n'"$FENCE"
 allow "Slack-style label link" $'Slack draft:\n\n> <'"$GH"'|api-server 184> is up'
 
+# Lead-ins that introduce something other than an outgoing draft.
+BLOCK=$'\n\n'"$FENCE"$'\nPR #90 is open, ENG-4\n'"$FENCE"
+while IFS= read -r lead; do
+  allow "lead-in: $lead" "$lead$BLOCK"
+done <<'LEADS'
+Message from Sam:
+Email from Sam:
+Reply from Sam in the thread:
+Here's the Slack message from Sam:
+Sam sent this message:
+Slack thread, Sam at 10:42:
+Here are the open comments:
+Review comment 2:
+Current PR description:
+Issue description:
+Post-merge checks:
+The POST request:
+Open draft PRs right now:
+Message queue contents:
+Email job result:
+Slack bot trace:
+The webhook would send:
+The tests post results here:
+Squash message:
+Commit with this message:
+Paste this into Codex:
+Send this to the agent:
+Paste this in your crontab:
+LEADS
+allow "heading above an unrelated block" $'## Email service\n\nRecent merges:'"$BLOCK"
+allow "draft mentioned above an unrelated block" $'**Slack draft** is unchanged.\n\nFrom gh pr list:'"$BLOCK"
+
+# Lead-ins that introduce an outgoing draft.
+while IFS= read -r lead; do
+  reject "PR #90, ENG-4" "lead-in: $lead" "$lead$BLOCK"
+done <<'LEADS'
+Slack reply to Sam, who asked about it:
+Reply to Sam (he asked for status):
+Slack message about the login errors:
+Email to Sam about failed logins:
+Here's the Slack reply about the Claude rollout:
+Paste this in the thread:
+**1. Sam DM** (reply in the thread)
+**Billing-thread reply:**
+**Comment for [ENG-3](https://linear.app/acme/issue/ENG-3)** (leave the status as is):
+Move it to In Progress, with this comment:
+LEADS
+
+allow "one-line fence" "Slack draft:"$'\n\n'"$FENCE"'#1 done'"$FENCE"$'\n\nPR #90 is mine.'
+reject "PR #90" "fence marker with a tag does not close a block" \
+  "Example:"$'\n\n'"$FENCE"$'\n'"$FENCE"$'bash\nls\n'"$FENCE"$'\n\nEmail draft:'"$BLOCK"
+allow "excuse without the hash" "Could not find a link for PR 90 or ENG-4."$'\n\nSlack draft:'"$BLOCK"
+allow "excuse list" $'Could not find links for these:\n- PR #90\n- ENG-4\n\nSlack draft:'"$BLOCK"
+allow "angle-bracket link target" $'Slack draft:\n\n> [api-server 184](<'"$GH"'>) is up'
+allow "several closing keywords" "Draft PR description:"$'\n\n'"$FENCE"$'\nCloses #12, #13\nFixes: #14\n'"$FENCE"
+reject "acme/web#184" "a link to another repo does not count" \
+  "Slack draft:"$'\n\n'"$FENCE"$'\n'"$GH"$' and acme/web#184\n'"$FENCE"
+
 # Long unbroken runs stay fast.
 start=$SECONDS
 for run in - . A 'A ' 'A-' 'AB-1 '; do

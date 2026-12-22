@@ -14,34 +14,43 @@ import re
 import sys
 from typing import NamedTuple
 
-NOUN = (
-    r"(?:slack|e-?mail|dm|reply|message|comment|post|announcement|"
-    r"(?:linear|ticket|issue|status|standup|weekly|team) (?:update|note)s?|update for|"
-    r"release notes?|(?:pr|pull request|issue|ticket) (?:body|description))"
+TEXT = r"(?:message|reply|comment|post|update|note|dm|e-?mail|announcement|description|body|text)"
+CHANNEL = (
+    r"(?:slack|e-?mail|linear|ticket|github|status|standup|weekly|team|pr|issue|notion)"
 )
-# "Slack reply:", "Linear update for ENG-1, set status In Review:"
+# A label that is a message on its own: "Slack reply:", "Linear update for ENG-1, ...:"
 LABEL = re.compile(
-    rf"[\s*_#\d.)-]{{0,20}}(?:(?!the |this |that |his |her |their )[\w#/-]{{1,30}} ){{0,3}}?"
-    rf"(?:drafts?|{NOUN})\b",
+    rf"[\s*_#\d.)-]{{0,20}}(?:here(?:['\u2019]s| is) )?(?:the |a |your )?"
+    rf"(?:{CHANNEL} (?:reply|message|post|update|comment|note|announcement)"
+    rf"|(?:[\w-]{{1,30}}[ -]){{0,2}}(?:dm|reply)(?: thread)?|e-?mail)"
+    rf"(?=\s*(?:[:,(*]|to\b|for\b|about\b|in\b|on\b|$))",
     re.I,
 )
 DRAFTING = re.compile(
-    rf"\bdraft(?:s|ed)?\b|\bhere(?:['\u2019]s| is| are)\b[^.\n]{{0,60}}\b{NOUN}s?\b"
-    rf"|\b(?:paste|post|send|reply (?:with|in))\b|\b(?:with )?this {NOUN}\b"
-    rf"|\b{NOUN} (?:to|for) \[?[A-Z]",
+    rf"\b(?:draft(?:s|ed)?(?! (?:PR|pull|issue)s?\b)"
+    rf"|(?:suggested|proposed|revised|updated|new) (?:{CHANNEL} )?{TEXT}"
+    rf"|(?:to|ready to) (?:paste|post|send)"
+    rf"|(?:paste|post|send|reply with|with|add) (?:this|the)(?: (?:{CHANNEL} )?{TEXT})?(?= |:|\*|$)"
+    rf"|here(?:['\u2019]s| is) (?:the|a|your) (?:{CHANNEL} )?"
+    rf"(?:reply|message|comment|post|dm|e-?mail))\b",
     re.I,
 )
-# Text the response reports, such as output or a received message, and text to
-# paste into a tool instead of sending to a person.
-REPORTED = re.compile(
-    r"\b(?:says?|said|wrote|writes|asked|replied|received|prints?|printed|"
-    r"returns?|returned|shows?|showed|fails?|failed|output|logs?|errors?|commit message|"
-    r"(?:checked|tested|ran) with|sessions?|terminal|shell|prompt|claude)\b"
-    r"|\w['\u2019]s (?:slack |e-?mail )?(?:message|reply|comment|post)\b",
+# "DM to Sam", "comment for [ENG-1](url)": the recipient is capitalized or a channel.
+ADDRESSED = re.compile(
+    rf"\b(?i:{TEXT})\b(?i: \([^)\n]{{0,40}}\))? (?:to|for) (?:the )?[\[*@#`]{{0,3}}[A-Z#]"
+)
+# Text that came from someone else, or that goes into a tool instead of to a person.
+NOT_OUTGOING = re.compile(
+    rf"\b(?:{TEXT} (?:from|by)|sent (?:this|me|you)|(?:says?|said|wrote|writes|reads)\s*:|"
+    r"commit|squash|codex|chatgpt|crontab|terminal|shell|session|prompt|agent|"
+    r"claude code|(?:checked|tested|ran) with|output|prints?|returns?)\b"
+    r"|\b(?:says?|said|wrote|writes|reads|asked|replied)[\s*_]*:"
+    rf"|\w['\u2019]s (?:{CHANNEL} )?{TEXT}\b(?! (?:to|for)\b)",
     re.I,
 )
 LEAD_IN_LINES = 3
-PROSE_FENCES = {"", "text", "txt", "md", "markdown", "slack", "mrkdwn"}
+PROSE_FENCES = {"", "text", "txt", "md", "markdown", "slack", "mrkdwn", "plaintext"}
+FENCE = re.compile(r"\s*(`{3,}(?=[^`]*$)|~{3,})\s*([\w-]*)")
 
 URL = re.compile(r"https?://[^\s<>|)\]\"'`]+")
 GITHUB_ITEM = re.compile(
@@ -50,12 +59,16 @@ GITHUB_ITEM = re.compile(
     re.I,
 )
 CLOSING_KEYWORD = re.compile(
-    r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?) (?:[\w.-]{1,100}/[\w.-]{1,100})?#\d+",
+    r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):? (?:[\w.-]{1,100}/[\w.-]{1,100})?#\d+"
+    r"(?:,? (?:and )?#\d+){0,20}",
     re.I,
 )
 LINEAR_ITEM = re.compile(r"\b([A-Z][A-Z0-9]{1,6})-\d{1,9}\b")
 NOT_LINEAR = set(
-    "AES CVE CWE EC GPT HTTP ISO MD PEP RFC RSA SEV SHA SOC TLS UTF WCAG".split()  # noqa: SIM905
+    (
+        "AES COVID CVE CWE EC GPT HTTP ISO MD PEP Q1 Q2 Q3 Q4 "
+        "RFC RS RSA SEV SHA SOC TLS UTC UTF WCAG WPA"
+    ).split()
 )
 NOTION_ITEM = re.compile(
     r"(?<![\w-])((?:[A-Z][\w-]{0,40}[ \t]){1,8})Notion (?:page|doc|database)\b"
@@ -68,7 +81,7 @@ NO_URL_FOUND = re.compile(
     re.I,
 )
 BARE_ITEM_URL = re.compile(
-    r"(?<!\]\()https?://(?:github\.com/[\w.-]{1,100}/([\w.-]{1,100})/"
+    r"(?<!\]\()(?<!\]\(<)https?://(?:github\.com/[\w.-]{1,100}/([\w.-]{1,100})/"
     r"(?:pull|issues|discussions)/(\d+)"
     r"|linear\.app/[\w-]{1,100}/issue/([A-Z][A-Z0-9]{0,9}-\d+))(?![^\s<>]{0,200}\|)"
 )
@@ -81,18 +94,33 @@ class Draft(NamedTuple):
     renders_links: bool
 
 
+def _is_cue(line: str) -> bool:
+    if NOT_OUTGOING.search(line):
+        return False
+    return (
+        any(p.search(line) for p in (DRAFTING, ADDRESSED))
+        or LABEL.match(line) is not None
+    )
+
+
 def _introduces_draft(lead_in: list[str]) -> bool:
     """Whether the lines above a block, nearest last, introduce it as a draft."""
-    if not lead_in or REPORTED.search(lead_in[-1]):
+    if not lead_in:
         return False
-    if LABEL.match(lead_in[-1]) or DRAFTING.search(lead_in[-1]):
+    if _is_cue(lead_in[-1]):
         return True
-    return any(
-        LABEL.match(line)
-        and (line.rstrip(" *_").endswith(":") or line.lstrip().startswith(("#", "**")))
-        and not REPORTED.search(line)
-        for line in lead_in[:-1]
+    # A status or channel line may sit between the label and the block.
+    detail = re.compile(
+        r"[\s*_]*(?:status|set status|channel|subject|to|for|in)\b[^\n]{0,80}", re.I
     )
+    for line in reversed(lead_in):
+        if _is_cue(line):
+            return line.rstrip(" *_").endswith(":") or line.lstrip().startswith(
+                "**Draft"
+            )
+        if not detail.fullmatch(line):
+            return False
+    return False
 
 
 def find_drafts(message: str) -> list[Draft]:
@@ -102,7 +130,7 @@ def find_drafts(message: str) -> list[Draft]:
     lead_in: list[str] = []
     i = 0
     while i < len(lines):
-        fence = re.match(r"\s*(`{3,}|~{3,})\s*([\w-]*)", lines[i])
+        fence = FENCE.match(lines[i])
         quote = lines[i].lstrip().startswith(">")
         if not fence and not quote:
             if lines[i].strip():
@@ -112,7 +140,7 @@ def find_drafts(message: str) -> list[Draft]:
         start = i + 1 if fence else i
         end = i + 1
         while end < len(lines) and (
-            not lines[end].strip().startswith(fence.group(1))
+            not re.fullmatch(rf"\s*{fence.group(1)}{fence.group(1)[0]}*\s*", lines[end])
             if fence
             else lines[end].lstrip().startswith(">")
         ):
@@ -130,14 +158,16 @@ def find_drafts(message: str) -> list[Draft]:
 def unlinked_items(draft: str) -> list[str]:
     """Return the GitHub, Linear and Notion items a draft names without a URL."""
     urls = "\n".join(URL.findall(draft))
-    linked_numbers = set(re.findall(r"/(?:pull|issues|discussions)/(\d+)", urls))
+    linked = re.findall(r"/([\w.-]+)/(?:pull|issues|discussions)/(\d+)", urls)
     linked_ids = {
         m.upper() for m in re.findall(r"\b[A-Z][A-Z0-9]{1,6}-\d+\b", urls, re.I)
     }
     prose = CLOSING_KEYWORD.sub(" ", URL.sub(" ", draft))
     missing: list[str] = []
     for match in GITHUB_ITEM.finditer(prose):
-        if (match.group(1) or match.group(2)) not in linked_numbers:
+        number = match.group(1) or match.group(2)
+        repo = re.search(r"/([\w.-]+)#", match.group(0))
+        if not any(n == number and (not repo or r == repo.group(1)) for r, n in linked):
             missing.append(match.group(0).strip())
     for match in LINEAR_ITEM.finditer(prose):
         if match.group(1) not in NOT_LINEAR and match.group(0) not in linked_ids:
@@ -151,19 +181,33 @@ def unlinked_items(draft: str) -> list[str]:
     return list(dict.fromkeys(missing))
 
 
+def _excuses(message: str) -> str:
+    """Return the text that says a link was not found, with any list under it."""
+    found: list[str] = []
+    in_list = False
+    for line in message.splitlines():
+        if in_list and (not line.strip() or re.match(r"\s*[-*\u2022] ", line)):
+            found.append(line)
+            continue
+        hits = [s for s in re.split(r"(?<=[.!?])\s", line) if NO_URL_FOUND.search(s)]
+        found += hits
+        in_list = bool(hits) and line.rstrip(" *_").endswith(":")
+    return "\n".join(found)
+
+
 def _is_excused(item: str, excuses: str) -> bool:
-    name = (
-        item.removeprefix("Notion page ").strip('"')
-        if item.startswith("Notion")
-        else item
-    )
-    return re.search(rf"(?<!\w){re.escape(name)}(?!\w)", excuses) is not None
+    if item.startswith("Notion page "):
+        name = re.escape(item.removeprefix("Notion page ").strip('"'))
+    elif LINEAR_ITEM.fullmatch(item):
+        name = re.escape(item)
+    else:
+        name = r"#?" + re.findall(r"\d+", item)[-1]
+    return re.search(rf"(?<![\w-]){name}(?!\w)", excuses) is not None
 
 
 def check(message: str) -> str | None:
     """Return the re-prompt reason, or None when every draft is fine."""
-    sentences = re.split(r"\n|(?<=[.!?])\s", message)
-    excuses = "\n".join(s for s in sentences if NO_URL_FOUND.search(s))
+    excuses = _excuses(message)
     missing: list[str] = []
     bare: list[str] = []
     for draft in find_drafts(message):
@@ -171,7 +215,7 @@ def check(message: str) -> str | None:
             i for i in unlinked_items(draft.text) if not _is_excused(i, excuses)
         ]
         if draft.renders_links:
-            found = BARE_ITEM_URL.findall(draft.text)
+            found = BARE_ITEM_URL.findall(re.sub(r"`[^`\n]*`", " ", draft.text))
             bare += [linear or f"{repo} {number}" for repo, number, linear in found]
     if missing:
         listed = ", ".join(list(dict.fromkeys(missing))[:MAX_LISTED])
