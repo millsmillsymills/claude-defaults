@@ -27,9 +27,21 @@ sid=$(printf '%s' "$input" | jq -r '.session_id // ""' 2>/dev/null || echo "")
 sid="${sid//[^A-Za-z0-9_-]/_}"
 
 state_dir="${HOME}/.claude/state"
-mkdir -p "$state_dir" 2>/dev/null || true
+
+lock_owners() {
+  # SessionEnd scans every checkout, and replacing a marker changes its inode.
+  # Lock the stable directory instead. Bash holds fd 9 open after Python exits.
+  mkdir -p "$state_dir" || exit 0
+  exec 9<"$state_dir" || exit 0
+  python3 -I -S -c '
+import fcntl, signal
+signal.alarm(5)
+fcntl.flock(9, fcntl.LOCK_EX)
+' || exit 0
+} 2>/dev/null
 
 if [ "$mode" = "end" ]; then
+  lock_owners
   # Release every main-checkout marker recorded to this session.
   for f in "${state_dir}"/worktree-owner-*; do
     [ -f "$f" ] || continue
@@ -50,6 +62,7 @@ common=$(git -C "$cwd" rev-parse --path-format=absolute --git-common-dir 2>/dev/
 toplevel=$(git -C "$cwd" rev-parse --show-toplevel 2>/dev/null) || exit 0
 [ -n "$toplevel" ] || exit 0
 
+lock_owners
 # Backstop sweep for owners that crashed without a SessionEnd (normal release is
 # the "end" mode above). Anything older than a day is certainly dead.
 find "$state_dir" -name 'worktree-owner-*' -type f -mtime +1 -delete 2>/dev/null || true
@@ -59,25 +72,15 @@ marker="${state_dir}/worktree-owner-${key}"
 now=$(date +%s 2>/dev/null || echo 0)
 stale=21600 # 6h: a fresh marker means another session is genuinely active
 
-# Publish a complete marker in one step if two sessions arrive together.
-pending=$(mktemp "$state_dir/.owner.XXXXXXXX" 2>/dev/null) || exit 0
-trap 'rm -f "$pending"' EXIT
-printf '%s %s\n' "$sid" "$now" >"$pending" || exit 0
-if ln "$pending" "$marker" 2>/dev/null; then
-  exit 0
-fi
-
+owner=""
+ts=0
 if [ -f "$marker" ]; then
-  owner=$(cut -d' ' -f1 "$marker" 2>/dev/null || echo "")
-  ts=$(cut -d' ' -f2 "$marker" 2>/dev/null || echo 0)
-  case "$ts" in '' | *[!0-9]*) ts=0 ;; esac
-  age=$((now - ts))
-  # Reclaim if we already own it, the owner field is empty, or it is stale.
-  if [ "$owner" = "$sid" ] || [ -z "$owner" ] || [ "$age" -gt "$stale" ] || [ "$age" -lt 0 ]; then
-    mv -f "$pending" "$marker" 2>/dev/null || true
-    exit 0
-  fi
-  # Fresh marker held by a different, live session -> this is a parallel one.
+  IFS=' ' read -r owner ts <"$marker" || true
+fi
+case "$ts" in '' | *[!0-9]*) ts=0 ;; esac
+age=$((now - 10#$ts))
+if [ -n "$owner" ] && [ "$owner" != "$sid" ] && [ "$age" -ge 0 ] && [ "$age" -le "$stale" ]; then
+  exec 9<&-
   reason=$(
     cat <<'ADVICE'
 Another session owns this checkout. Do not edit here. From a separate terminal in the repository,
@@ -93,4 +96,8 @@ ADVICE
   exit 0
 fi
 
+pending=$(mktemp "$state_dir/.owner.XXXXXXXX" 2>/dev/null) || exit 0
+trap 'rm -f "$pending"' EXIT
+printf '%s %s\n' "$sid" "$now" >"$pending" || exit 0
+mv -f "$pending" "$marker" 2>/dev/null || exit 0
 exit 0
