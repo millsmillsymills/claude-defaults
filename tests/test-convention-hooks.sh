@@ -200,34 +200,52 @@ run_e start E1 "$E_REPO"
 run_e start E1 "$E_REPO"
 [ ! -s "$_e_out" ] || fail_msg "E: owner re-start should emit nothing"
 
+check_e_sweep() {
+  local marker="$1" other="$2" expired="$TMPHOME/.claude/state/worktree-owner-expired"
+  cp "$marker" "$TMPHOME/fresh" || fail_msg "E: could not save the fresh claim"
+  printf 'expired 1\n' >"$expired" || fail_msg "E: could not seed an expired claim"
+  touch -t 200001010000 "$expired" || fail_msg "E: could not age the expired claim"
+
+  run_e start E3 "$other" || fail_msg "E: start in the other checkout failed"
+  [ ! -s "$_e_out" ] || fail_msg "E: the other checkout should start silently"
+  grep -q '^E3 ' "$TMPHOME/.claude/state"/worktree-owner-* ||
+    fail_msg "E: the other checkout has no owner"
+  [ ! -e "$expired" ] || fail_msg "E: sweep kept an expired claim"
+  cmp -s "$TMPHOME/fresh" "$marker" || fail_msg "E: sweep lost the fresh claim"
+
+  run_e start E2 "$E_REPO" || fail_msg "E: peer start failed"
+  jq -se 'length == 1 and .[0].hookSpecificOutput.hookEventName == "SessionStart" and
+    (.[0].hookSpecificOutput.additionalContext |
+      contains("peer_worktree.py") and contains(".worktrees/") and
+      (contains("worktree add ../") or contains("EnterWorktree") | not))' "$_e_out" >/dev/null ||
+    fail_msg "E: parallel session did not get the checked launcher advice"
+  run_e end E2 "$E_REPO" || fail_msg "E: peer end failed"
+  run_e end E3 "$other" || fail_msg "E: end in the other checkout failed"
+  cmp -s "$TMPHOME/fresh" "$marker" || fail_msg "E: peer changed the fresh claim"
+  run_e end E1 "$E_REPO" || fail_msg "E: owner end failed"
+  [ -z "$(e_marker)" ] || fail_msg "E: end did not release owner marker"
+}
+
+e_claim=$(e_marker)
+e_other="$TMPHOME/other repo"
+git init -q "$e_other" || fail_msg "E: could not create another checkout"
+touch -t 200001010000 "$e_claim" || fail_msg "E: could not age the owner marker"
+check_e_sweep "$e_claim" "$e_other"
+
 if [ "$EUID" -ne 0 ]; then
-  e_claim=$(e_marker)
+  run_e start E1 "$E_REPO" || fail_msg "E: could not claim the checkout again"
   check_e_unreadable "$e_claim" "$E_REPO"
-  # The sweep sees the file's mtime, but the claim inside is still fresh.
-  e_other="$TMPHOME/other repo"
-  git init -q "$e_other" || fail_msg "E: could not create another checkout"
-  e_old="$TMPHOME/.claude/state/worktree-owner-abandoned"
-  printf 'abandoned 1\n' >"$e_old" || fail_msg "E: could not seed an expired marker"
   touch -t 200001010000 "$e_claim" || fail_msg "E: could not age the owner marker"
   check_e_unreadable "$e_claim" "$E_REPO"
+  e_old="$TMPHOME/.claude/state/worktree-owner-abandoned"
+  printf 'abandoned 1\n' >"$e_old" || fail_msg "E: could not seed an expired marker"
   touch -t 200001010000 "$e_old" || fail_msg "E: could not age the abandoned marker"
   check_e_unreadable "$e_claim" "$e_other"
   [ ! -e "$e_old" ] || fail_msg "E: sweep left an abandoned checkout's marker"
+  check_e_sweep "$e_claim" "$e_other"
 else
   echo "SKIP: unreadable owner marker requires a non-root user"
 fi
-
-# Once the marker is readable, a peer gets one worktree advisory.
-run_e start E2 "$E_REPO" || fail_msg "E: peer start failed"
-jq -se 'length == 1 and .[0].hookSpecificOutput.hookEventName == "SessionStart" and
-  (.[0].hookSpecificOutput.additionalContext |
-    contains("peer_worktree.py") and contains(".worktrees/") and
-    (contains("worktree add ../") or contains("EnterWorktree") | not))' "$_e_out" >/dev/null ||
-  fail_msg "E: parallel session did not get the checked launcher advice"
-
-# The advisory does not steal ownership; end from the owner releases it.
-run_e end E1 "$E_REPO" || fail_msg "E: owner end failed"
-[ -z "$(e_marker)" ] || fail_msg "E: end did not release owner marker"
 
 # After release the next session claims cleanly and silently.
 run_e start E2 "$E_REPO"
