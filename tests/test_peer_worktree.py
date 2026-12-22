@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from contextlib import contextmanager, suppress
+from contextlib import closing, contextmanager, suppress
 import json
 import os
 from pathlib import Path
+import select
 import shutil
 import signal
 import subprocess
@@ -43,6 +44,34 @@ wait_for() {
 """
 
 
+def peer_exited(process):
+    # Keep the launcher PID reserved until we signal its group, even on early exit.
+    if sys.platform != "darwin" or hasattr(os, "waitid"):
+        flags = os.WEXITED | os.WNOHANG | os.WNOWAIT
+        return os.waitid(os.P_PID, process.pid, flags) is not None
+
+    # Apple's system Python lacks waitid.
+    event = select.kevent(
+        process.pid,
+        filter=select.KQ_FILTER_PROC,
+        flags=select.KQ_EV_ADD,
+        fflags=select.KQ_NOTE_EXIT,
+    )
+    with closing(select.kqueue()) as queue:
+        return bool(queue.control([event], 1, 0))
+
+
+def stop_group(process):
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        return
+    except PermissionError:
+        # macOS reports EPERM when only the unreaped group leader remains.
+        if sys.platform != "darwin" or not peer_exited(process):
+            raise
+
+
 class PeerTest(unittest.TestCase):
     def setUp(self):
         fixture = tempfile.TemporaryDirectory()
@@ -66,6 +95,7 @@ class PeerTest(unittest.TestCase):
             GIT_COMMITTER_NAME="Test",
             GIT_COMMITTER_EMAIL="test@example.com",
         )
+        self.env.pop("PEER_NUMBER", None)
         self.git("init", "-q")
         (self.repo / ".gitignore").write_text("/.worktrees/\n")
         self.git("add", ".gitignore")
@@ -117,7 +147,7 @@ class PeerTest(unittest.TestCase):
     def wait_for_startup(self, processes, deadline):
         outputs = [self.base / f"{n}.out" for n in range(1, len(processes) + 1)]
         while time.monotonic() < deadline:
-            if any(process.poll() is not None for process in processes):
+            if any(peer_exited(process) for process in processes):
                 (self.base / "failed").touch()
                 break
             lines = [output.read_bytes() for output in outputs]
@@ -131,20 +161,19 @@ class PeerTest(unittest.TestCase):
         for process in processes:
             assert process.stdin is not None
             process.stdin.close()
+        while time.monotonic() < deadline and not all(map(peer_exited, processes)):
+            time.sleep(0.01)
         for number, process in enumerate(processes, 1):
-            try:
-                process.wait(timeout=max(0, deadline - time.monotonic()))
-            except subprocess.TimeoutExpired:
+            if not peer_exited(process):
                 timed_out.append(number)
-                # A stuck Git shim or worker can outlive the launcher.
-                with suppress(ProcessLookupError):
-                    os.killpg(process.pid, signal.SIGKILL)
+            # A stuck Git shim or worker can outlive the launcher.
+            stop_group(process)
 
-        # Signal every stalled group before sharing one second to collect exits.
+        # Signal every group before sharing one second to collect exits.
         reap_by = time.monotonic() + 1
-        for number in timed_out:
+        for process in processes:
             with suppress(subprocess.TimeoutExpired):
-                processes[number - 1].wait(timeout=max(0, reap_by - time.monotonic()))
+                process.wait(timeout=max(0, reap_by - time.monotonic()))
         return timed_out
 
     @contextmanager
@@ -171,7 +200,7 @@ class PeerTest(unittest.TestCase):
             status = "not reaped" if code is None else f"exited {code}"
             outcomes.append(f"Peer {n} {status} {when}. {error}")
         diagnostic = "\n".join(outcomes)
-        if timed_out or not peers or any(process.returncode for process in processes):
+        if timed_out or not peers or any(p.returncode != 0 for p in processes):
             self.fail(diagnostic)
         self.assertNotIn("fatal:", diagnostic)
 
@@ -241,6 +270,29 @@ fi
 
     def test_second_peer_fails(self):
         self.check_startup_failure(2)
+
+    def test_cleanup_stops_failed_peers_child(self):
+        fifo = self.base / "child"
+        os.mkfifo(fifo)
+        self.intercept_git("""
+if [[ ${PEER_NUMBER:-} == 2 ]]; then
+  exec 3>"$TMPDIR/child"
+  sleep 30 >&3 &
+  echo "abandoned child" >&2
+  exit 1
+fi
+""")
+        with os.fdopen(os.open(fifo, os.O_RDONLY | os.O_NONBLOCK), "rb") as reader:
+            with self.assertRaises(AssertionError) as failure:
+                self.check_pair(self.repo)
+            # EOF proves the child stopped even if its new parent has yet to reap it.
+            self.assertTrue(
+                select.select([reader], [], [], 1)[0], "Git child still running"
+            )
+            self.assertEqual(reader.read(), b"")
+        message = str(failure.exception)
+        self.assertIn("Peer 1 exited 0 after startup", message)
+        self.assertIn("Peer 2 exited 1 before startup. abandoned child", message)
 
     def test_stalled_peers(self):
         self.intercept_git("""
