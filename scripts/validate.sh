@@ -60,7 +60,7 @@ elif [ -f "${CLAUDE_DIR}/settings.json" ]; then
   # argument to run-hook.sh, so match the basename anywhere in the command
   # rather than anchoring on a hooks/ path prefix.
   for hook_name in run-hook safety-block block-rm-rf block-push-main block-research-env-clobber secret-exposure-guard safety-warn log-tool-metadata; do
-    if echo "$wired" | grep -qE "${hook_name}\.(sh|py)($|[[:space:];])"; then
+    if grep -qE "${hook_name}\.(sh|py)($|[[:space:];])" <<<"$wired"; then
       pass "settings.json wires ${hook_name}"
     else
       fail "settings.json does NOT wire ${hook_name} under a hook event"
