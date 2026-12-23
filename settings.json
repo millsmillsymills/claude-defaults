@@ -97,8 +97,6 @@
       "Bash(basename:*)",
       "Bash(dirname:*)",
       "Bash(which:*)",
-      "Bash(env)",
-      "Bash(printenv:*)",
       "Bash(pwd)",
       "Bash(test:*)",
       "Bash([:*)",
@@ -174,6 +172,33 @@
           {
             "type": "command",
             "command": "$HOME/.claude/hooks/run-hook.sh gate-public-review.sh"
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "if [ -x \"$HOME/.local/bin/hookc\" ]; then \"$HOME/.local/bin/hookc\" -c \"$HOME/.claude/hooks/lib/hookc.toml\" secret-guard-bash -- \"$HOME/.claude/hooks/run-hook.sh\" secret-exposure-guard.py; rc=$?; case $rc in 0|2) exit $rc;; esac; echo \"hookc gate or secret guard failed (exit $rc); blocking\" >&2; exit 2; fi; exec \"$HOME/.claude/hooks/run-hook.sh\" secret-exposure-guard.py"
+          }
+        ]
+      },
+      {
+        "matcher": "Read|Edit|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "if [ -x \"$HOME/.local/bin/hookc\" ]; then \"$HOME/.local/bin/hookc\" -c \"$HOME/.claude/hooks/lib/hookc.toml\" secret-guard-path -- \"$HOME/.claude/hooks/run-hook.sh\" secret-exposure-guard.py; rc=$?; case $rc in 0|2) exit $rc;; esac; echo \"hookc gate or secret guard failed (exit $rc); blocking\" >&2; exit 2; fi; exec \"$HOME/.claude/hooks/run-hook.sh\" secret-exposure-guard.py"
+          }
+        ]
+      },
+      {
+        "matcher": "Bash|Grep|Edit|Write|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$HOME/.claude/hooks/run-hook.sh secret-gap-guard.py"
           }
         ]
       },

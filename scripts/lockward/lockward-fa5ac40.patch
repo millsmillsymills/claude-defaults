@@ -1,0 +1,142 @@
+diff --git a/internal/adapter/adapter_test.go b/internal/adapter/adapter_test.go
+index e94a19f..6a15e3f 100644
+--- a/internal/adapter/adapter_test.go
++++ b/internal/adapter/adapter_test.go
+@@ -247,6 +247,36 @@ func TestReferencedFiles(t *testing.T) {
+ 	}
+ }
+ 
++func TestReferencedFilesDispatcherAndLinks(t *testing.T) {
++	dir := t.TempDir()
++	write(t, dir, map[string]string{
++		"code/defaults/hooks/run-hook.sh": "#!/bin/sh", "code/defaults/hooks/guard.py": "x",
++		"code/defaults/hooks/lib/gate.toml": "", ".local/bin/gate": "",
++	})
++	if err := os.MkdirAll(filepath.Join(dir, ".claude", "hooks", "lib"), 0o755); err != nil {
++		t.Fatal(err)
++	}
++	for _, f := range []string{"run-hook.sh", "guard.py", "lib/gate.toml"} {
++		// absolute links, as an installer writes them
++		symlink(t, filepath.Join(dir, "code", "defaults", "hooks", f), filepath.Join(dir, ".claude", "hooks", f))
++	}
++	usrc := newSource(t, dir, asset.ScopeUser)
++	got := ReferencedFiles(usrc, &asset.Hook{Command: "$HOME/.claude/hooks/run-hook.sh guard.py"}, ".claude")
++	want := []string{"code/defaults/hooks/guard.py", "code/defaults/hooks/run-hook.sh"}
++	if !slices.Equal(got, want) {
++		t.Errorf("dispatcher argument = %v, want %v", got, want)
++	}
++	cmd := `if [ -x "$HOME/.local/bin/gate" ]; then exec "$HOME/.local/bin/gate" -c "$HOME/.claude/hooks/lib/gate.toml" g -- "$HOME/.claude/hooks/run-hook.sh" guard.py; fi`
++	got = ReferencedFiles(usrc, &asset.Hook{Command: cmd}, ".claude")
++	want = []string{".local/bin/gate", "code/defaults/hooks/guard.py", "code/defaults/hooks/lib/gate.toml", "code/defaults/hooks/run-hook.sh"}
++	if !slices.Equal(got, want) {
++		t.Errorf("gated dispatcher = %v, want %v", got, want)
++	}
++	if got := ReferencedFiles(usrc, &asset.Hook{Command: "$HOME/.claude/hooks/run-hook.sh missing.py"}, ".claude"); !slices.Equal(got, []string{"code/defaults/hooks/run-hook.sh"}) {
++		t.Errorf("missing dispatched script = %v", got)
++	}
++}
++
+ func symlink(t *testing.T, target, link string) {
+ 	t.Helper()
+ 	if err := os.Symlink(target, link); err != nil {
+diff --git a/internal/adapter/hooks.go b/internal/adapter/hooks.go
+index ac3432f..5f55815 100644
+--- a/internal/adapter/hooks.go
++++ b/internal/adapter/hooks.go
+@@ -125,12 +125,26 @@ var homeVars = []string{"~", "$HOME", "${HOME}", "%USERPROFILE%"}
+ // ReferencedFiles returns the regular files inside the scope root that a
+ // hook's commands reference, as sorted root-relative paths (SPEC §4.3). It
+ // only reads metadata; nothing is executed.
++//
++// A bare script name that is not found against baseDir is also looked up
++// next to the files referenced earlier in the same command, nearest first,
++// so `~/.claude/hooks/run-hook.sh guard.py` pins the dispatched script too.
++// Each file is pinned at its real path, with symlinks resolved, so an
++// absolute link that stays inside the root can be hashed.
+ func ReferencedFiles(src *Source, h *asset.Hook, baseDir string) []string {
+ 	seen := map[string]bool{}
+ 	for _, cmd := range h.Commands() {
++		var dirs []string // dirs of files referenced so far in this command
+ 		for _, tok := range shellTokens(cmd) {
+-			if p, ok := resolveToken(src, tok, baseDir); ok {
+-				seen[p] = true
++			rp, rel, ok := resolveToken(src, tok, baseDir)
++			if !ok && isBareScript(tok) {
++				for i := len(dirs) - 1; i >= 0 && !ok; i-- {
++					rp, rel, ok = resolveToken(src, tok, dirs[i])
++				}
++			}
++			if ok {
++				seen[rp] = true
++				dirs = append(dirs, path.Dir(rel))
+ 			}
+ 		}
+ 	}
+@@ -153,18 +167,26 @@ func shellTokens(cmd string) []string {
+ 	return out
+ }
+ 
+-func resolveToken(src *Source, tok, baseDir string) (string, bool) {
++// isBareScript reports a token that names a script without any directory.
++func isBareScript(tok string) bool {
++	return !strings.Contains(tok, "/") && !strings.Contains(tok, `\`) &&
++		!strings.HasPrefix(tok, "-") && hasAnySuffix(strings.ToLower(tok), scriptExts)
++}
++
++// resolveToken returns the real (symlink-free) root-relative path of the
++// regular file tok names, and the path as written, before symlinks.
++func resolveToken(src *Source, tok, baseDir string) (rp, rel string, ok bool) {
+ 	if !strings.Contains(tok, "/") && !strings.Contains(tok, `\`) && !hasAnySuffix(strings.ToLower(tok), scriptExts) {
+-		return "", false
++		return "", "", false
+ 	}
+ 	if strings.HasPrefix(tok, "-") || strings.Contains(tok, "://") {
+-		return "", false
++		return "", "", false
+ 	}
+ 	if _, after, ok := strings.Cut(tok, "="); ok && strings.HasPrefix(tok, "-") {
+ 		tok = after
+ 	}
+ 	tok = strings.ReplaceAll(tok, `\`, "/")
+-	rel := ""
++	rel = ""
+ 	anchored := false
+ 	for _, v := range rootVars {
+ 		if rest, ok := strings.CutPrefix(tok, v); ok {
+@@ -184,27 +206,28 @@ func resolveToken(src *Source, tok, baseDir string) (string, bool) {
+ 	case anchored:
+ 	case strings.HasPrefix(tok, "/") || filepath.IsAbs(filepath.FromSlash(tok)):
+ 		if src.RootDir == "" {
+-			return "", false
++			return "", "", false
+ 		}
+ 		r, err := filepath.Rel(src.RootDir, filepath.FromSlash(tok))
+ 		if err != nil || r == ".." || strings.HasPrefix(r, ".."+string(filepath.Separator)) {
+-			return "", false
++			return "", "", false
+ 		}
+ 		rel = filepath.ToSlash(r)
+ 	case strings.Contains(tok, "$") || strings.Contains(tok, "%"):
+-		return "", false
++		return "", "", false
+ 	default:
+ 		rel = path.Join(baseDir, tok)
+ 	}
+ 	rel = strings.TrimPrefix(path.Clean("/"+strings.TrimPrefix(rel, "/")), "/")
+ 	if rel == "" || rel == "." {
+-		return "", false
++		return "", "", false
+ 	}
+ 	if !fs.ValidPath(rel) {
+-		return "", false
++		return "", "", false
+ 	}
+-	if k, escaped := src.Resolve(rel); k != RegularFile || escaped {
+-		return "", false
++	rp, k, escaped := src.Real(rel)
++	if k != RegularFile || escaped {
++		return "", "", false
+ 	}
+-	return rel, true
++	return rp, rel, true
+ }

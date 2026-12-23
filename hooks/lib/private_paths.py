@@ -106,8 +106,16 @@ GUARD_NAMES = {
     "block-push-main.py",
     "block-research-env-clobber.py",
     "gate-public-review.sh",
+    "secret-exposure-guard.py",
 }
-GUARD_TAGS = {"not-found", "scan-error", "unverified"}
+GUARD_TAGS = {
+    "not-found",
+    "scan-error",
+    "unverified",
+    "timed-out",
+    "bad-input",
+    "bad-output",
+}
 
 
 def guard_diagnostic(name, tag):

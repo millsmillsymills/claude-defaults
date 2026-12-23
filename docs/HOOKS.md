@@ -6,11 +6,32 @@ Every hook installed by claude-defaults, what it does, and how to test it. The h
 
 Every command-type hook in `settings.json` is invoked through `run-hook.sh <name> [args]` rather than referencing the script directly (the one exception is `session-heal.sh`, wired directly -- see below). This wrapper plus a `doctor.sh` self-heal step make a missing directory or a renamed/removed hook a non-event instead of a `/bin/sh: ...: No such file or directory` failure.
 
-- **`run-hook.sh` (runtime, in every hook command).** Resolves its own symlink back to the repo, so it can run the real script even when `~/.claude/hooks/<name>` is missing or dangling. It does **not** rewrite symlinks -- repairing the install is `doctor.sh`'s job, not the per-tool-call hot path. If the hook genuinely can't be found it warns on stderr and exits 0 (fails OPEN, so infrastructure breakage never blocks a tool call); a real hook's own exit code (including 2 to block) is propagated unchanged. When the skipped hook is a **security** hook (`safety-block.py`, `block-rm-rf.py`, `block-push-main.py`, `block-research-env-clobber.py`, `gate-public-review.sh`), or python3 is unavailable for a `.py` hook, the skip is warned loudly and is recorded by fixed category only if the private log destination can be verified -- a never-ran guard must not be silent.
+- **`run-hook.sh` (runtime, in every hook command).** Resolves its own symlink back to the repo, so it can run the real script even when `~/.claude/hooks/<name>` is missing or dangling. It does **not** rewrite symlinks -- repairing the install is `doctor.sh`'s job, not the per-tool-call hot path. A non-security hook that can't be found warns on stderr and exits 0 (fails open, so infrastructure breakage in a convenience hook never blocks a tool call); a real hook's own exit code (including 2 to block) is propagated unchanged. **Security** hooks (`safety-block.py`, `block-rm-rf.py`, `block-push-main.py`, `block-research-env-clobber.py`, `gate-public-review.sh`, `secret-exposure-guard.py`, `secret-gap-guard.py`) fail **closed** on `PreToolUse`: see [Fail-closed security hooks](#fail-closed-security-hooks). Every skipped or failed security hook is warned loudly and recorded by fixed category only if the private log destination can be verified -- a never-ran guard must not be silent.
 - **`session-heal.sh` (SessionStart).** Wired **directly** (not through `run-hook.sh`) so it can rebuild the wrapper's own symlink if that is what went missing. Runs `doctor.sh --quick`, appending output to `logs/session-heal.log` for a forensic trail, and never blocks startup.
 - **`scripts/doctor.sh` (manual or via SessionStart).** Prunes dangling symlinks under the managed `hooks/`, `hooks/lib/`, `commands/`, `agents/`, and `skills/` dirs (links to vanished repo targets only; foreign links are left alone), then re-links missing content. `--quick` stops there; the default also re-merges `settings.json` from the template (collapsing any duplicated hook groups and picking up renamed hooks). Idempotent. Run it after renaming or removing a hook.
 
-Hook **content** can't be regenerated -- symlinks point into this repo, so if a repo script is deleted the wrapper degrades to a logged skip rather than an error. Re-add the script and run `scripts/doctor.sh`.
+Hook **content** can't be regenerated -- symlinks point into this repo, so if a repo script is deleted the wrapper degrades to a logged skip (non-security hooks) or a block naming the missing guard (security hooks). Re-add the script and run `scripts/doctor.sh`.
+
+## Fail-closed security hooks
+
+Claude Code lets a tool call through when a hook exits with anything other than 0 or 2, is killed, or runs past its timeout. For a guard, that means a crash or hang silently turns it off. `run-hook.sh` closes that gap for the security hooks above on `PreToolUse` (or when the payload names no event). It runs the guard with its stdin saved to a private temp dir and **blocks the call (exit 2)** with a message naming the guard when:
+
+| Failure | stderr says | Recorded tag |
+|---|---|---|
+| Script missing | `is missing (looked in ...)` | `not-found` |
+| `python3` not on PATH for a `.py` guard | `needs python3, which is not on PATH` | `not-found` |
+| Hook input is not a JSON object with `tool_input` | `was given input that is not a tool-call payload` | `bad-input` |
+| Guard runs past `CLAUDE_HOOK_TIMEOUT_SECS` (default 20 s; values outside 1-50 fall back to 20, so it always fires before Claude Code's own 60 s, which would allow the call). The guard and any processes it started are stopped | `did not finish within Ns` | `timed-out` |
+| Guard exits with a code other than 0 or 2, or dies on a signal | `exited with status N` / `was killed by signal N` | `scan-error` |
+| Guard exits 0 with stdout that starts with `{` but is not valid JSON | `printed JSON that does not parse` | `bad-output` |
+
+A guard that exits 2 without a reason gets one added, so Claude sees which guard blocked. Exit 0 passes stdout (including a `permissionDecision` JSON envelope) and stderr through unchanged, and so does every non-`PreToolUse` event, where Claude Code cannot block anyway. Non-security hooks are untouched.
+
+**Escape hatch.** To repair a broken install without being locked out, start Claude Code with `CLAUDE_HOOKS_FAIL_OPEN=1`; the wrapper then falls back to the old warn-and-continue behaviour. An agent can set that variable for its own commands too, so treat it as a repair switch, not a boundary.
+
+**Not covered.** A guard that catches its own errors and exits 0 still allows the call (`secret-exposure-guard.py` does this for internal errors, by upstream design). The wrapper cannot tell a deliberate allow from a swallowed error.
+
+**Measured** (fault matrix of 7 faults x 6 security hooks): the old wrapper blocked 6/42 and named the guard in 0/42; this one blocks and names 42/42, changes no decision on the 31-command hook corpus, and adds a median 13 ms per call. **Test:** `tests/test-hook-fail-closed.sh`.
 
 ## Hook events (Claude Code)
 
@@ -67,6 +88,24 @@ Tokenizes the command with the shared `cmdscan` parser and matches patterns agai
 
 **Test:** `bash tests/test-guard-hooks.sh`
 
+### `secret-exposure-guard.py` (PreToolUse Bash\|Read\|Edit\|NotebookEdit, deny)
+
+Blocks tool calls that would print secret **values** into the transcript, while leaving secret **names** free. It covers whole-environment dumps (`printenv`, bare `env`, `export -p`), printers on dotenv and credential files (`cat .env`, `cat ~/.aws/credentials`, including the `find -exec cat`, `xargs cat` and `python3 -c "print(open('.env').read())"` forms), `echo` of a secret-named variable, `curl -v` on a request carrying a credential, and reads from secret stores such as the macOS keychain with `-w`, 1Password's `op read`, `kubectl get secret -o yaml` and cloud secret managers. Read, Edit and NotebookEdit are matched on `file_path` when it is a dotenv or credential file. Name-only reads stay allowed: `printenv | cut -d= -f1`, `grep -oE '^[A-Z_]+' .env`, `vercel env ls`, `cat .env.example`.
+
+It denies through a `permissionDecision: "deny"` JSON envelope on stdout (exit 0), so it also overrides an allow rule in `~/.claude/settings.json`. Run directly, it fails **open** on bad input or an internal error, as upstream intends; through `run-hook.sh` a bad-input payload is blocked before it reaches the guard (see [Fail-closed security hooks](#fail-closed-security-hooks)), while an internal error still allows. The settings.json allow list no longer auto-approves `env` or `printenv`, so on a fresh install a skipped guard falls back to a prompt for those two. A human can bypass it with `CLAUDE_ALLOW_SECRET_EXPOSURE=1` inline or in the environment; an agent can type that too, so treat it as a speed bump, not a boundary.
+
+Known gaps (measured): `cat .env*` (glob), `gh auth token`, `python3 -c "...os.environ"`, `cat /proc/self/environ`, and Grep over a dotenv are not blocked.
+
+Vendored from claude-code-safety-hooks at commit `6fe27d7`, reformatted with ruff and otherwise unchanged (MIT, see `docs/third-party/claude-code-safety-hooks-LICENSE`). **Test:** `python3 hooks/secret-exposure-guard.py --self-test`
+
+**Optional hookc gate.** The guard is a Python process on most tool calls, about 40 ms p50 through `run-hook.sh`. When `~/.local/bin/hookc` exists ([hookc](https://github.com/abhaymettu/hookc), a C99 binary; `make && make install PREFIX=~/.local`), settings.json runs the guard through it instead. hookc reads the payload, and when no trigger in `hooks/lib/hookc.toml` matches it exits 0 with no output, which is what the guard prints for an allowed call; otherwise, or on any doubt (bad JSON, missing field, missing or invalid config), it execs the guard with the same stdin. Without the binary the command falls through to `run-hook.sh` unchanged, so not installing hookc changes nothing. If hookc fails, or the guard it runs exits with anything other than 0 or 2 (a crash, a signal, a missing python3), the command blocks the call with exit 2 rather than letting it through, so with hookc installed a broken guard blocks instead of failing open; a hookc that hangs is still left to Claude Code's hook timeout. Measured on a throwaway install: no-match calls went from 40.6 ms to 2.4 ms p50, and 801 payloads (the guard's CASES and PATH_CASES, a 31-row hooks corpus and 9 wrapper, path, subshell and chain mutations of every blocked case) gave byte-identical output with and without the gate.
+
+The trigger lists must stay a superset of what the guard can deny: a trigger that is too narrow skips the guard silently. Update `hooks/lib/hookc.toml` with any new head word or credential path you add to the guard. **Test:** `HOOKC=/path/to/hookc bash tests/test-hookc-gate.sh` (CI builds hookc at a pinned commit and runs it).
+
+
+### `secret-gap-guard.py` (PreToolUse Bash\|Grep\|Edit\|Write\|MultiEdit, deny or ask)
+
+Our own companion to the vendored guard, for leaks it leaves open. **Deny:** a reader on a dotenv glob (`cat .env*`), `gh auth token` and `gh auth status --show-token`, any `/proc/<pid>/environ`, an interpreter printing the whole environment (`print(os.environ)`, `console.log(process.env)`), and Grep in content mode on a dotenv or credential file. **Ask:** curl or wget uploading a dotenv or credential file, a literal credential in a command, a remote script piped into a shell (`curl URL | sh`, `bash <(curl URL)`), and edits to `~/.claude/settings.json` or `settings.local.json`. Names stay free: `ls .env*`, `gh auth status`, `os.environ.get('HOME')`, Grep `count` mode. `CLAUDE_ALLOW_SECRET_EXPOSURE=1` overrides the deny rules. It does not catch its own errors, so `run-hook.sh` turns any fault into a block. Not behind the hookc gate, so it costs one Python start per matching call. **Test:** `python3 hooks/secret-gap-guard.py --self-test`
 ### `block-research-env-clobber.py` (PreToolUse Bash\|Write, exit 2)
 
 Blocks whole-file overwrites of the central research secrets file (`~/.config/research/.env`), which holds credentials shared across every `*-research` repo -- overwriting it with one repo's `.env` wipes every other repo's keys. Covers `cp`/`mv`/`install`/`rsync`/`ln` with the file *or its directory* as destination (including `-t`/`--target-directory`), truncating redirects (`>`, `>|`, `&>`), `tee`/`sponge` (without `-a`), `truncate`, `dd of=`, `curl -o`/`wget -O`, and the Write tool. Reads, appends (`>>`, `tee -a`), copies *from* the file, `.env.example`, and repo-local `.env` files stay allowed. Shares the `cmdscan` tokenizer (wrapped/unspaced/unbalanced-quote forms covered); path spellings are normalized before matching. **Test:**
@@ -99,7 +138,39 @@ Forces file-mutating subagents into their own git worktree so parallel sessions 
 
 ### `enforce-session-worktree.sh start|end` (SessionStart / SessionEnd, exit 0)
 
-Peer-session worktree guard, complementing `force-worktree-isolation.sh`: that hook isolates file-mutating *subagents*; this one covers separately-launched peer `claude` sessions that would otherwise share one main checkout. On `start`, the first session in a repo's main working tree claims an owner marker (`~/.claude/state/worktree-owner-<repo>`); a later session starting in the same checkout while the marker is fresh (< 6h) gets JSON `additionalContext` telling it to work in its own git worktree. On `end`, markers owned by the session are released. Advisory only -- never blocks; a stale marker at worst tells a lone session to use a worktree it does not need. Sessions already in a linked worktree, or outside any git repo, are never touched. **Test:** `bash tests/test-convention-hooks.sh`.
+Start a parallel session in its own checkout. From the primary clone or a linked checkout,
+run this command in a separate terminal. Replace `review` with a short name for the task.
+
+```sh
+python3 -B "$HOME/.claude/hooks/lib/peer_worktree.py" review claude
+```
+
+The launcher requires Git to ignore `/.worktrees/` in the primary clone. It checks the first
+entry in Git's worktree list against the common Git directory, then reserves a new directory
+under `<primary>/.worktrees/`. A random suffix lets two people use the same task name.
+The branch takes the directory name and starts at the caller's commit, even on a detached HEAD.
+The launcher checks the physical directory and Git registration before it checks out files
+and again before it runs the command. If a check fails, stop and inspect `git worktree list`.
+The launcher leaves existing checkouts in place. A failed launch can leave a reservation or branch.
+
+Use `$CLAUDE_REPORT_DIR` for reports. It points to a private directory under `~/.claude/artifacts/`.
+Keep reports and temporary files outside registered checkouts. The launcher refuses destinations
+that would create a sibling of the primary clone. It removes its private `$TMPDIR` on command exit.
+Write build output to `$CLAUDE_OUTPUT_DIR`. Git ignores this directory at
+`<primary>/.worktrees/<session>.output`.
+Commands choose where to write, so pass these paths to tools that need an explicit destination.
+
+The first session in the primary checkout claims `~/.claude/state/worktree-owner-<repo>`.
+For six hours, other sessions starting there receive the command above in `additionalContext`.
+SessionEnd releases the owner's marker. Both hooks use Python 3 to lock the state directory
+while they check or change ownership. If two sessions find an expired marker, one claims it
+and the other gets the advisory. If the hook cannot acquire the lock within five seconds,
+it skips the ownership check and leaves the markers alone.
+
+The hook only advises. It skips linked checkouts and directories outside Git. It cannot verify
+paths that `EnterWorktree`, `wt switch` or the subagent isolation setting select independently.
+
+Run `bash tests/test-convention-hooks.sh` to exercise the launcher with local commands.
 
 ### `warn-merge-after-pr.sh` (PreToolUse Bash, exit 0)
 
@@ -210,6 +281,27 @@ To change the cap, edit `MAX_REPROMPTS` and the env value together. **Test:** `b
 Both prompt hooks send the full Stop hook input JSON to a fast model every time Claude finishes responding: the final response, `cwd`, `transcript_path`, background task commands, and scheduled-wakeup prompts. The link-check hook places it with `$ARGUMENTS`; the anti-rationalization hook has no placeholder, so Claude Code appends it. Redaction (`_log_core.redact_value`) runs only in the JSONL logging path -- it never touches the Stop-hook channel. If Claude echoes a secret in its response (e.g. a connection URL surfaced while debugging), or a background command line carries one, that text reaches the fast model unredacted.
 
 Low severity for a single-account local setup (primary and fast model share one account). It grows under shared deployments, multi-account routing, or providers that log requests. To avoid it entirely, remove the prompt hooks or switch them to `type: "command"` with pre-redaction -- but a `command` hook gets no LLM judgment, so the anti-rationalization and link checks would need reimplementing against their own logic.
+
+## Pinning the install with Lockward (optional)
+
+[Lockward](https://github.com/Breaktroughf1/lockward) (Apache-2.0, Go) writes a lockfile of what Claude Code will load from `~/.claude` -- settings, hook commands and the files those commands run -- and `verify --frozen` fails on any change since the lock. That catches a hook script edited in place, a hook symlink repointed, a hookc trigger dropped, a hook entry removed or a new `permissions.allow` entry, before the next session runs it.
+
+Stock Lockward cannot pin this install. Hook commands are `run-hook.sh <name>`, and it does not resolve the bare `<name>`; and the installer links `~/.claude/hooks/*` to the repo with absolute symlinks, which Lockward refuses ("path escapes from parent") or, with the repo cloned outside `$HOME`, drops without a word, so the lock pins no hook script at all. `scripts/lockward/lockward-fa5ac40.patch` fixes both for upstream commit `fa5ac40`: bare script names are looked up next to the files a command already references, and files are hashed at their real path. It is a local patch and has not been offered upstream.
+
+```bash
+git clone https://github.com/Breaktroughf1/lockward && cd lockward
+git checkout fa5ac40aff45
+git apply /path/to/claude-defaults/scripts/lockward/lockward-fa5ac40.patch
+go build -o ~/.local/bin/lockward ./cmd/lockward
+
+cd /path/to/claude-defaults   # must be inside $HOME
+LOCKWARD=~/.local/bin/lockward scripts/lockward/check.sh lock     # after install or an intended change
+LOCKWARD=~/.local/bin/lockward scripts/lockward/check.sh verify   # any time; non-zero on drift
+```
+
+`check.sh` installs `scripts/lockward/policy.yaml` as the user policy when there is none, runs Lockward, and exits 5 when any `run-hook.sh` entry did not pin its script, so a repo outside `$HOME` fails loudly. The policy keeps every rule at its default except three LW003 (hook-executes-network) exceptions for hooks that only name `curl`, `rsync` or `scp` as patterns to block; those ids are PreToolUse positions, so re-check them when the order changes. Re-run `lock` after every `git pull` and `install.sh`.
+
+Not covered: modules a hook imports (`hooks/lib/cmdscan.py` and friends) are not pinned, because no command names them. Measured on a throwaway install: 8 of 8 seeded changes failed verify, a README edit, `~/.claude.json` churn and a new hook log did not, and an edit to `hooks/lib/cmdscan.py` was missed. **Test:** `LOCKWARD=/path/to/lockward HOOKC=/path/to/hookc bash tests/test-lockward-pin.sh` (skipped when `LOCKWARD` is unset; CI does not build Lockward).
 
 ## Adding your own hook
 

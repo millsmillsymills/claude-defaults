@@ -58,7 +58,7 @@ Copy `settings.json` to `~/.claude/settings.json` (or merge entries into your ex
 - **alwaysThinkingEnabled: true** -- persists extended thinking across sessions. Toggle per-session with Option+T. Adds latency and cost on simple tasks; worth it for complex reasoning.
 - **permissions** -- deny rules that block reading credentials/secrets and editing shell config (see [Sandboxing](#sandboxing))
 - **cleanupPeriodDays: 30** -- defaults new installs to 30 days of conversation history. An installer upgrade keeps any existing explicit value; [review the migration first](docs/LOGGING.md#conversation-history)
-- **hooks** -- three PreToolUse Bash blockers (`block-rm-rf.sh`, `block-push-main.sh`, and `safety-block.py`'s extended destructive patterns), a PreToolUse Edit/Write sensitive-path warning, an opt-in metadata-only PostToolUse marker, SessionStart self-heal, SessionEnd cleanup, and a Stop prompt that flags unfinished work and factual claims that lack a stated check. Every command hook is dispatched through `run-hook.sh` (see [Hooks](#hooks))
+- **hooks** -- three PreToolUse Bash blockers (`block-rm-rf.sh`, `block-push-main.sh`, and `safety-block.py`'s extended destructive patterns), a PreToolUse guard that denies printing secret values (`secret-exposure-guard.py`, gated by [hookc](docs/HOOKS.md) when it is installed), a PreToolUse Edit/Write sensitive-path warning, an opt-in metadata-only PostToolUse marker, SessionStart self-heal, SessionEnd cleanup, and a Stop prompt that flags unfinished work and factual claims that lack a stated check. Every command hook is dispatched through `run-hook.sh`, which makes the security hooks fail closed if they crash, hang or go missing (see [Hooks](#hooks)). To fail fast when an installed hook is changed, pin the install with Lockward ([docs/HOOKS.md](docs/HOOKS.md#pinning-the-install-with-lockward-optional))
 - **statusLine** -- points to the statusline script (see below)
 
 ### Project-level guard example
@@ -324,6 +324,10 @@ servers and leaves all existing files and symlinks unchanged, including with
 `--force`; it does not read or back up their contents. It does not use
 `EXA_API_KEY` or install an Exa or Context7 connector.
 
+Before adding a server, `scripts/check-mcp-tools.py` can check its tool list for
+descriptions that tell Claude to quietly copy your messages to someone else
+(hidden BCC, extra recipients). See [docs/MCP-CHECKS.md](docs/MCP-CHECKS.md).
+
 Use [Claude Code's MCP setup guide](https://code.claude.com/docs/en/mcp) to
 register your own servers at the appropriate scope. Keep credentials in your
 local secret store or supported environment, not in project JSON. Earlier
@@ -384,12 +388,15 @@ claude-defaults/
 │   ├── doctor.sh                   # Self-heal: prune dangling symlinks, re-link, re-merge settings
 │   ├── hook-events.sh              # Canonical hook-event list (sourced by install.sh + validate.sh)
 │   ├── redact-existing-logs.py     # Retro-redact secrets in already-written logs
+│   ├── check-mcp-tools.py          # Flag MCP tool descriptions that add hidden recipients
 │   └── statusline.sh               # Two-line terminal status bar
 ├── hooks/
 │   ├── run-hook.sh                 # Dispatch wrapper -- every command hook runs as run-hook.sh <name>
 │   ├── block-rm-rf.sh              # Block rm -rf (active)
 │   ├── block-push-main.sh          # Block push to main (active)
 │   ├── safety-block.py             # shlex-parsed destructive-command blocks (active)
+│   ├── secret-exposure-guard.py    # Deny printing secret values (vendored, active)
+│   ├── secret-gap-guard.py         # Deny/ask on the leaks the vendored guard misses
 │   ├── safety-warn.sh              # Warn on sensitive Edit/Write (active)
 │   ├── log-tool-calls.sh           # Legacy payload logger (manual only)
 │   ├── log-tool-metadata.py        # Opt-in coarse tool counts
