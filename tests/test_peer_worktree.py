@@ -219,7 +219,7 @@ class PeerTest(unittest.TestCase):
         # Listing while either peer is registering can hit an empty commondir.
         with self.workers(start, 2) as peers:
             listing = self.git("worktree", "list", "--porcelain", "-z").split("\0")
-            # Both sessions requested the same label and are still running.
+            # Both running sessions requested the label "review" and must each be listed once.
             self.assertEqual(
                 sorted(self.registered()), sorted(existing + [p[0] for p in peers])
             )
@@ -392,6 +392,7 @@ fi
 
     def refused(self, *, cwd=None, name="review"):
         sentinel = self.base / "edited"
+        sentinel.unlink(missing_ok=True)
         result = subprocess.run(
             [sys.executable, "-B", LAUNCHER, name, "touch", sentinel],
             cwd=cwd or self.repo,
@@ -474,8 +475,8 @@ fi
         (start / ".gitignore").write_text("/.worktrees/\n")
         self.git("add", ".gitignore", cwd=start)
         self.git("commit", "-qm", "Initial commit", cwd=start)
-        # Git lists the store as the primary, so the launcher fails looking for store.git/.git
-        # instead of reporting "cannot identify the primary checkout" (#232).
+        # Git lists the store as the primary, so the launcher stops on the missing
+        # store.git/.git rather than with "cannot identify the primary checkout" (#232).
         error = self.refused(cwd=start)
         self.assertIn(f"No such file or directory: '{store / '.git'}'", error)
         self.assertFalse((start / ".worktrees").exists())
