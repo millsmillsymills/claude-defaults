@@ -243,7 +243,11 @@ gh -R pub/repo p\r create -t x -b y
 "gh" -R pub/repo pr create -t x -b y
 gh -R pub/repo $'pr' create -t x -b y
 gh -R "pub/repo" pr create -t x -b y
+gh "api" -X POST /repos/pub/repo/issues -f title=x
 EOF
+run_gate "gh -R pub/repo pr \\
+  create -t x -b y" G17 PRIVATE priv/repo
+[ "$G_RC" = 2 ] || fail_msg "G: line continuation before the action should block (got $G_RC)"
 run_gate "gh -R pub/repo \\
   pr create -t x -b y" G17 PRIVATE priv/repo
 [ "$G_RC" = 2 ] || fail_msg "G: line continuation before the subcommand should block (got $G_RC)"
