@@ -226,6 +226,42 @@ run_gate "gh api -X POST /repos/o/r/issues -f title=x
 ${big_body}" G16b PUBLIC
 [ "$G_RC" = 2 ] || fail_msg "G: gh api write followed by a large tail should block (got $G_RC)"
 
+# Shell spellings that run the same write must be gated like the plain form.
+# Each case is checked from a PRIVATE cwd against a write the shell sends to
+# pub/repo, so an exemption can only come from misreading the command.
+while IFS= read -r spelled; do
+  run_gate "$spelled" G17 PRIVATE priv/repo
+  [ "$G_RC" = 2 ] || fail_msg "G: respelled public write should block (got $G_RC): $spelled"
+done <<'EOF'
+gh pr create -R pub/repo -t x -b 'see -R priv/repo'
+gh pr create -t x -b "see -R priv/repo" -R pub/repo
+gh pr create -t x -b y -R priv/repo -R pub/repo
+gh -R pub/repo "pr" create -t x -b y
+gh -R pub/repo 'issue' "comment" 1 -b hi
+g\h -R pub/repo pr create -t x -b y
+gh -R pub/repo p\r create -t x -b y
+"gh" -R pub/repo pr create -t x -b y
+gh -R pub/repo $'pr' create -t x -b y
+gh -R "pub/repo" pr create -t x -b y
+EOF
+run_gate "gh -R pub/repo \\
+  pr create -t x -b y" G17 PRIVATE priv/repo
+[ "$G_RC" = 2 ] || fail_msg "G: line continuation before the subcommand should block (got $G_RC)"
+run_gate "g\\
+h -R pub/repo pr create -t x -b y" G17 PRIVATE priv/repo
+[ "$G_RC" = 2 ] || fail_msg "G: line continuation inside gh should block (got $G_RC)"
+
+# A quoted literal that spans lines is still data, not a command.
+run_gate "echo 'first line
+gh issue create -t x'" G18 PUBLIC
+[ "$G_RC" = 0 ] || fail_msg "G: multi-line quoted gh write literal should not be gated (got $G_RC)"
+# An escaped quote does not end a double-quoted literal.
+run_gate 'echo "say \"gh issue create -t x\" now"' G18 PUBLIC
+[ "$G_RC" = 0 ] || fail_msg "G: escaped quotes inside a literal should not end it (got $G_RC)"
+# But an escaped quote outside any literal does not start one either.
+run_gate 'echo \"; gh pr create -R pub/repo -t x -b y; echo \"' G18 PRIVATE priv/repo
+[ "$G_RC" = 2 ] || fail_msg "G: escaped quotes around a real write should not hide it (got $G_RC)"
+
 echo "public-review-gate: checks ran"
 [ "$fail" -eq 0 ] || {
   echo "FAILED: $fail check(s)" >&2

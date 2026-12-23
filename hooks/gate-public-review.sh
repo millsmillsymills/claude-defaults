@@ -35,12 +35,69 @@ sid=$(printf '%s' "$input" | jq -r '.session_id // ""')
 # (mirrors _sanitize in hooks/lib/log_tool_call.py and the other marker writers).
 sid="${sid//[^A-Za-z0-9_-]/_}"
 
-# Fast bail: nothing to do unless gh is invoked (gh or gh.exe).
-grep -Eq '(^|[^[:alnum:]])gh(\.exe)?([[:space:]]|$)' <<<"$cmd" || exit 0
+# Cheap first bail: any spelling of gh has a g before an h.
+case "$cmd" in *g*h*) ;; *) exit 0 ;; esac
 
-# Strip quoted strings before matching subcommands (mirrors warn-merge-after-pr.sh)
-# so a `gh issue create` inside a quoted literal does not trip the gate.
-scrubbed=$(printf '%s' "$cmd" | sed -E 's/"[^"]*"//g' | sed -E "s/'[^']*'//g")
+# Rewrite the command the way the shell reads it, so the patterns below see what
+# runs: backslash-newline continuations are joined and backslash escapes resolved
+# (`g\h` runs as `gh`), a quoted word with no whitespace is unwrapped (`"pr"` runs
+# as `pr`, `$'pr'` too), and every other quoted string is dropped, so a
+# `gh issue create` inside a quoted literal does not trip the gate. Quotes are
+# tracked across lines. A quoted word longer than any subcommand or repo name is
+# dropped rather than buffered. The C locale keeps substr byte-indexed and fast.
+scrub() {
+  LC_ALL=C awk '
+    function keep(c) {
+      if (ws) return
+      seg = seg c
+      if (length(seg) > 1024) ws = 1
+    }
+    function close_quote() {
+      if (!ws) printf "%s", seg
+      seg = ""
+      ws = 0
+      q = 0
+    }
+    {
+      n = length($0)
+      cont = 0
+      for (i = 1; i <= n; i++) {
+        c = substr($0, i, 1)
+        if (q == 1) {
+          if (c == "\047") close_quote()
+          else if (c ~ /[[:space:]]/) ws = 1
+          else keep(c)
+        } else if (q == 2) {
+          if (c == "\"") close_quote()
+          else if (c == "\\" && i == n) cont = 1
+          else if (c == "\\") {
+            i++
+            c = substr($0, i, 1)
+            if (c ~ /[[:space:]]/) ws = 1
+            else keep(c)
+          } else if (c ~ /[[:space:]]/) ws = 1
+          else keep(c)
+        } else if (c == "\\" && i == n) cont = 1
+        else if (c == "\\") {
+          i++
+          printf "%s", substr($0, i, 1)
+        } else if (c == "$" && substr($0, i + 1, 1) == "\047") continue
+        else if (c == "\047") q = 1
+        else if (c == "\"") q = 2
+        else printf "%s", c
+      }
+      if (cont) next
+      if (q) ws = 1
+      else printf "\n"
+    }'
+}
+scrubbed=$(scrub <<<"$cmd") || {
+  echo "BLOCKED: gate cannot parse input (awk failed)" >&2
+  exit 2
+}
+
+# Fast bail: nothing to do unless gh is invoked (gh or gh.exe).
+grep -Eq '(^|[^[:alnum:]])gh(\.exe)?([[:space:]]|$)' <<<"$scrubbed" || exit 0
 
 gh_sub_re='(^|[^[:alnum:]])gh(\.exe)?([[:space:]]+[^;&|]*)?[[:space:]]'
 
@@ -71,12 +128,11 @@ mkdir -p "$state_dir" 2>/dev/null || true
 # the normal owner -- this sweep is the backstop for crashed sessions.
 find "$state_dir" -name 'repovis-*' -type f -mtime +1 -delete 2>/dev/null || true
 
-# Resolve the target repo from an explicit flag (read the original cmd, not the
-# quote-scrubbed copy, so owner/repo survives).
-repo=$(printf '%s' "$cmd" | grep -Eo -- '(--repo|-R)[[:space:]=]+[^[:space:]]+' | head -1 |
+# Resolve the target repo from an explicit flag. Read the scrubbed copy, so a
+# `-R` quoted inside a body is not taken for the target (a quoted owner/repo is
+# unwrapped there, so it survives). gh keeps the last of repeated flags.
+repo=$(grep -Eo -- '(--repo|-R)[[:space:]=]+[^[:space:]]+' <<<"$scrubbed" | tail -n 1 |
   sed -E 's/^(--repo|-R)[[:space:]=]+//')
-repo="${repo//\"/}"
-repo="${repo//\'/}"
 
 # `gh api` carries the target repo in the URL path (`/repos/<owner>/<repo>/...`),
 # not a --repo flag. Without parsing it, a `gh api` write to a PUBLIC repo issued
