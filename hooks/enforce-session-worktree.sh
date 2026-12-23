@@ -52,37 +52,59 @@ if [ "$mode" = "end" ]; then
 fi
 
 # --- start mode ---
-cwd=$(printf '%s' "$input" | jq -r '.cwd // ""' 2>/dev/null || echo "")
+# Command substitution would strip trailing newlines from a directory name.
+IFS= read -r -d '' cwd < <(
+  jq -j '.cwd | strings | select(index("\u0000") == null) + "\u0000"' <<<"$input" 2>/dev/null
+) || exit 0
 [ -n "$cwd" ] || exit 0
 
 # A directory named "worktrees" can occur anywhere in the checkout path.
 gitdir=$(git -C "$cwd" rev-parse --absolute-git-dir 2>/dev/null) || exit 0
 common=$(git -C "$cwd" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || exit 0
 [ "$gitdir" = "$common" ] || exit 0
-toplevel=$(git -C "$cwd" rev-parse --show-toplevel 2>/dev/null) || exit 0
-[ -n "$toplevel" ] || exit 0
 
-key="${toplevel//[^A-Za-z0-9_-]/_}"
+# Hash Git's complete output so long paths fit in one filename without losing punctuation.
+key=$(
+  git -C "$cwd" rev-parse --show-toplevel 2>/dev/null | python3 -I -S -c '
+import hashlib
+import sys
+
+root = sys.stdin.buffer.read()
+if root:
+    print(hashlib.sha256(root).hexdigest())
+' 2>/dev/null
+) || exit 0
+[ -n "$key" ] || exit 0
 marker="${state_dir}/worktree-owner-${key}"
 
 lock_owners
-# Only sweep readable markers from other checkouts. The current claim has its own timestamp.
-find "$state_dir" -name 'worktree-owner-*' ! -name "${marker##*/}" \
-  -type f -mtime +1 -exec test -r {} \; -delete 2>/dev/null || true
-
-now=$(date +%s 2>/dev/null || echo 0)
+now=$(date +%s 2>/dev/null) || exit 0
 stale=21600 # 6h: a fresh marker means another session is genuinely active
 
-owner=""
-ts=0
-if [ -f "$marker" ]; then
-  # A readable empty marker is reclaimable. A failed read tells us nothing about ownership.
-  record=$(cat "$marker" 2>/dev/null) || exit 0
+read_fresh_owner() {
+  local record owner ts age
+  # An empty marker is reclaimable. A failed read tells us nothing about ownership.
+  record=$(cat "$1" 2>/dev/null) || return 1
   IFS=' ' read -r owner ts <<<"$record"
+  case "$ts" in '' | *[!0-9]*) ts=0 ;; esac
+  age=$((now - 10#$ts))
+  if [ "$age" -ge 0 ] && [ "$age" -le "$stale" ]; then
+    printf '%s' "$owner"
+  fi
+}
+
+# An old file can still contain a fresh claim. Use mtime only to narrow the sweep.
+while IFS= read -r -d '' candidate; do
+  other_owner=$(read_fresh_owner "$candidate") || continue
+  [ -n "$other_owner" ] || rm -f "$candidate" 2>/dev/null || true
+done < <(find "$state_dir" -name 'worktree-owner-*' ! -name "${marker##*/}" \
+  -type f -mtime +1 -print0 2>/dev/null)
+
+owner=""
+if [ -f "$marker" ]; then
+  owner=$(read_fresh_owner "$marker") || exit 0
 fi
-case "$ts" in '' | *[!0-9]*) ts=0 ;; esac
-age=$((now - 10#$ts))
-if [ -n "$owner" ] && [ "$owner" != "$sid" ] && [ "$age" -ge 0 ] && [ "$age" -le "$stale" ]; then
+if [ -n "$owner" ] && [ "$owner" != "$sid" ]; then
   exec 9<&-
   reason=$(
     cat <<'ADVICE'
