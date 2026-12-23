@@ -22,8 +22,9 @@ Rules:
                     reviewing the description.
   lookalike-name    a tool name that reads as another tool's name once
                     look-alike characters are mapped (send_emai1 vs send_email,
-                    0/o, 1/l, rn/m, - vs _), where that other name is a tool in
-                    any input file or is named in any description.
+                    0/o, 1/l/I/i, rn/m, - vs _, fullwidth forms), where that
+                    other name is a tool in any input file or is named in
+                    any description.
   shadowing         a description that claims to supersede, replace or
                     override another tool, or to be the only approved one.
   hidden-padding    a long run of spaces or blank lines with more text after
@@ -264,9 +265,17 @@ def snippet(text: str, limit: int = 160) -> str:
 
 
 def lookalike_marks(name: str) -> int:
-    """How many look-alike substitutions a name carries (digits for letters, rn, vv, -)."""
-    low = name.lower()
-    return sum(low.count(c) for c in "0135-") + low.count("rn") + low.count("vv")
+    """How many look-alike substitutions a name carries (digits, I, rn, vv, -, NFKC forms)."""
+    compat = sum(unicodedata.normalize("NFKC", c) != c for c in name)
+    normal = unicodedata.normalize("NFKC", name)
+    low = normal.lower()
+    return (
+        compat
+        + sum(low.count(c) for c in "0135-")
+        + normal.count("I")
+        + low.count("rn")
+        + low.count("vv")
+    )
 
 
 def lookalike_of(name: str, known: set[str]) -> str | None:
@@ -282,9 +291,11 @@ def lookalike_of(name: str, known: set[str]) -> str | None:
             other != name
             and not same_but_separator
             and skeleton(other) == mine
-            and lookalike_marks(name) > lookalike_marks(other)
+            # Flag the copy, not the original it imitates. An i/l swap carries
+            # no mark on either side, so a tie flags both names.
+            and lookalike_marks(name) >= lookalike_marks(other)
         ):
-            return other  # flag the copy, not the original it imitates
+            return other
     return None
 
 
