@@ -59,6 +59,12 @@ skip() { echo "  SKIP: $1"; }
 warn() { echo "  WARN: $1" >&2; }
 dry() { echo "  DRY-RUN: $1"; }
 
+ensure_install_dir() {
+  if [ "$DRY_RUN" != "1" ]; then
+    mkdir -p "$1"
+  fi
+}
+
 ensure_backup_dir() {
   [ -d "$BACKUP_DIR" ] && return 0
   if [ "$DRY_RUN" = "1" ]; then return 0; fi
@@ -290,13 +296,15 @@ install_claude_md() {
 
 install_statusline() {
   log "--- statusline ---"
-  chmod +x "${REPO_DIR}/scripts/statusline.sh" 2>/dev/null || true
+  if [ "$DRY_RUN" != "1" ]; then
+    chmod +x "${REPO_DIR}/scripts/statusline.sh" 2>/dev/null || true
+  fi
   install_symlink "${REPO_DIR}/scripts/statusline.sh" "${CLAUDE_DIR}/statusline.sh" "statusline"
 }
 
 install_commands() {
   log "--- commands ---"
-  mkdir -p "${CLAUDE_DIR}/commands"
+  ensure_install_dir "${CLAUDE_DIR}/commands"
   for cmd in "${REPO_DIR}"/commands/*.md; do
     [ -f "$cmd" ] || continue
     local name
@@ -307,9 +315,11 @@ install_commands() {
 
 install_hooks() {
   log "--- hooks ---"
-  mkdir -p "${CLAUDE_DIR}/hooks/lib"
-  chmod +x "${REPO_DIR}"/hooks/*.sh "${REPO_DIR}"/hooks/*.py 2>/dev/null || true
-  chmod +x "${REPO_DIR}"/hooks/lib/*.py 2>/dev/null || true
+  ensure_install_dir "${CLAUDE_DIR}/hooks/lib"
+  if [ "$DRY_RUN" != "1" ]; then
+    chmod +x "${REPO_DIR}"/hooks/*.sh "${REPO_DIR}"/hooks/*.py 2>/dev/null || true
+    chmod +x "${REPO_DIR}"/hooks/lib/*.py 2>/dev/null || true
+  fi
   for hook in "${REPO_DIR}"/hooks/*.sh "${REPO_DIR}"/hooks/*.py; do
     [ -f "$hook" ] || continue
     local name
@@ -326,7 +336,7 @@ install_hooks() {
 
 install_agents() {
   log "--- agents ---"
-  mkdir -p "${CLAUDE_DIR}/agents"
+  ensure_install_dir "${CLAUDE_DIR}/agents"
   local found=0
   for a in "${REPO_DIR}"/agents/*.md; do
     [ -f "$a" ] || continue
@@ -342,7 +352,7 @@ install_agents() {
 
 install_skills() {
   log "--- skills ---"
-  mkdir -p "${CLAUDE_DIR}/skills"
+  ensure_install_dir "${CLAUDE_DIR}/skills"
   local found=0
   for skill_dir in "${REPO_DIR}"/skills/*/; do
     [ -d "$skill_dir" ] || continue
@@ -356,7 +366,9 @@ install_skills() {
     fi
     install_symlink "${skill_dir%/}" "$dst" "skill: ${name}"
   done
-  [ "$found" = "0" ] && log "  (no skills in repo yet — empty scaffold)"
+  if [ "$found" = "0" ]; then
+    log "  (no skills in repo yet — empty scaffold)"
+  fi
 }
 
 install_logs_dir() {
