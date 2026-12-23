@@ -138,7 +138,39 @@ Forces file-mutating subagents into their own git worktree so parallel sessions 
 
 ### `enforce-session-worktree.sh start|end` (SessionStart / SessionEnd, exit 0)
 
-Peer-session worktree guard, complementing `force-worktree-isolation.sh`: that hook isolates file-mutating *subagents*; this one covers separately-launched peer `claude` sessions that would otherwise share one main checkout. On `start`, the first session in a repo's main working tree claims an owner marker (`~/.claude/state/worktree-owner-<repo>`); a later session starting in the same checkout while the marker is fresh (< 6h) gets JSON `additionalContext` telling it to work in its own git worktree. On `end`, markers owned by the session are released. Advisory only -- never blocks; a stale marker at worst tells a lone session to use a worktree it does not need. Sessions already in a linked worktree, or outside any git repo, are never touched. **Test:** `bash tests/test-convention-hooks.sh`.
+Start a parallel session in its own checkout. From the primary clone or a linked checkout,
+run this command in a separate terminal. Replace `review` with a short name for the task.
+
+```sh
+python3 -B "$HOME/.claude/hooks/lib/peer_worktree.py" review claude
+```
+
+The launcher requires Git to ignore `/.worktrees/` in the primary clone. It checks the first
+entry in Git's worktree list against the common Git directory, then reserves a new directory
+under `<primary>/.worktrees/`. A random suffix lets two people use the same task name.
+The branch takes the directory name and starts at the caller's commit, even on a detached HEAD.
+The launcher checks the physical directory and Git registration before it checks out files
+and again before it runs the command. If a check fails, stop and inspect `git worktree list`.
+The launcher leaves existing checkouts in place. A failed launch can leave a reservation or branch.
+
+Use `$CLAUDE_REPORT_DIR` for reports. It points to a private directory under `~/.claude/artifacts/`.
+Keep reports and temporary files outside registered checkouts. The launcher refuses destinations
+that would create a sibling of the primary clone. It removes its private `$TMPDIR` on command exit.
+Write build output to `$CLAUDE_OUTPUT_DIR`. Git ignores this directory at
+`<primary>/.worktrees/<session>.output`.
+Commands choose where to write, so pass these paths to tools that need an explicit destination.
+
+The first session in the primary checkout claims `~/.claude/state/worktree-owner-<repo>`.
+For six hours, other sessions starting there receive the command above in `additionalContext`.
+SessionEnd releases the owner's marker. Both hooks use Python 3 to lock the state directory
+while they check or change ownership. If two sessions find an expired marker, one claims it
+and the other gets the advisory. If the hook cannot acquire the lock within five seconds,
+it skips the ownership check and leaves the markers alone.
+
+The hook only advises. It skips linked checkouts and directories outside Git. It cannot verify
+paths that `EnterWorktree`, `wt switch` or the subagent isolation setting select independently.
+
+Run `bash tests/test-convention-hooks.sh` to exercise the launcher with local commands.
 
 ### `warn-merge-after-pr.sh` (PreToolUse Bash, exit 0)
 
