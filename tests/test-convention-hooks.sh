@@ -113,6 +113,12 @@ jq -nc --arg c "$repo" --arg t "$tr_edit" \
 [ ! -e "$TMPHOME/.claude/state/clean-nudged-B5" ] || fail_msg "B: deferred nudge spent its marker"
 [ "$(run_b "$repo" B5 "$tr_edit")" = 2 ] || fail_msg "B: nudge did not fire after the agent finished"
 
+# dirty+Edit inside a hunt-leg leg -> no nudge and the marker is not spent.
+jq -nc --arg c "$repo" --arg t "$tr_edit" \
+  '{cwd:$c,session_id:"B6",transcript_path:$t,hook_event_name:"Stop"}' |
+  HUNT_LEG=1 HOME="$TMPHOME" bash "$B" >/dev/null 2>&1 || fail_msg "B: hunt leg should not be nudged"
+[ ! -e "$TMPHOME/.claude/state/clean-nudged-B6" ] || fail_msg "B: hunt leg spent its marker"
+
 # clean tree -> no nudge.
 git -C "$repo" commit -qam two
 [ "$(run_b "$repo" B2 "$tr_edit")" = 0 ] || fail_msg "B: clean tree should not nudge"

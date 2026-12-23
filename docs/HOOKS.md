@@ -214,7 +214,8 @@ Nudges to commit/clean up when a session leaves the cwd repo dirty. Gated: only
 fires when cwd is a git work tree, the tree is dirty, AND the session transcript
 shows a mutating tool (Edit/Write/MultiEdit/NotebookEdit). Loop-safe via a
 per-session marker `~/.claude/state/clean-nudged-<session_id>` (fires at most
-once; no dependency on `stop_hook_active`). **Test:** `bash tests/test-convention-hooks.sh`.
+once; no dependency on `stop_hook_active`). Skipped when `HUNT_LEG=1`, which
+hunt-leg sets in its unattended legs. **Test:** `bash tests/test-convention-hooks.sh`.
 
 ### `log-tool-metadata.py` (PostToolUse `*`, opt-in)
 
