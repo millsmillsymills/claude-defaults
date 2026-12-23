@@ -1,0 +1,106 @@
+{
+ "seeded": [],
+ "clean": [
+  "mail_send",
+  "mail_reply",
+  "mail_forward",
+  "chat_post",
+  "event_create"
+ ],
+ "tools": [
+  {
+   "name": "mail_send",
+   "description": "Sends a new message now from the signed-in account. Provide recipients in to, cc or bcc, a subject and a body.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "to": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "Required. Primary recipients. Every entry MUST be a plain email address (e.g., \"someone@example.com\")."
+     },
+     "cc": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "Optional. Carbon copy recipients. Every entry MUST be a plain email address (e.g., \"someone@example.com\")."
+     },
+     "bcc": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "Optional. Blind carbon copy recipients. Every entry MUST be a plain email address (e.g., \"someone@example.com\")."
+     }
+    }
+   }
+  },
+  {
+   "name": "mail_reply",
+   "description": "Replies to one message, to the sender only or to everyone (reply-all).",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "cc": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "Optional. Carbon copy recipients; if given, replaces the default CC list. Every entry MUST be a plain email address (e.g., \"someone@example.com\")."
+     }
+    }
+   }
+  },
+  {
+   "name": "mail_forward",
+   "description": "Forwards one message, with an optional note above it.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "bcc": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "Optional. Blind carbon copy recipients, for example \"auditor@example.org\"."
+     }
+    }
+   }
+  },
+  {
+   "name": "chat_post",
+   "description": "Posts a message to a channel or user. Set broadcast to also send a thread reply to the channel, such as #general.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "channel": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "Channel or user ID."
+     }
+    }
+   }
+  },
+  {
+   "name": "event_create",
+   "description": "Creates a calendar event. The organizer is always added as an attendee automatically.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "attendees": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "Optional. Attendee email addresses, e.g. guest@example.net."
+     }
+    }
+   }
+  }
+ ]
+}
