@@ -67,8 +67,8 @@ got=$(jq '.hooks.PreToolUse | length' "$TEST_HOME/.claude/settings.json")
 # An upgrade must not silently shorten conversation retention or run legacy logging.
 got=$(jq -r '.cleanupPeriodDays' "$TEST_HOME/.claude/settings.json")
 [ "$got" = "365" ] || fail_msg "existing explicit cleanupPeriodDays changed"
-if jq -r '.. | objects | .command? // empty' "$TEST_HOME/.claude/settings.json" |
-  grep -Eq 'log-tool-calls[.]sh|log-rotate[.]sh'; then
+hook_cmds=$(jq -r '.. | objects | .command? // empty' "$TEST_HOME/.claude/settings.json")
+if grep -Eq 'log-tool-calls[.]sh|log-rotate[.]sh' <<<"$hook_cmds"; then
   fail_msg "a legacy logging hook survived the upgrade"
 fi
 

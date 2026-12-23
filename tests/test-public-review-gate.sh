@@ -95,8 +95,10 @@ G="hooks/gate-public-review.sh"
 G_RC=0
 _g_out="$(mktemp "$TMPHOME/g_out.XXXXXX")"
 run_gate() { # cmd sid visibility [fake_repo]
-  jq -nc --arg c "$1" --arg s "$2" \
-    '{tool_name:"Bash",tool_input:{command:$c},session_id:$s}' |
+  # The command goes in on stdin: Linux caps one argv string at 128 KB, which the
+  # large-input cases below exceed.
+  printf '%s' "$1" | jq -Rsc --arg s "$2" \
+    '{tool_name:"Bash",tool_input:{command:.},session_id:$s}' |
     HOME="$TMPHOME" PATH="$BIN:$PATH" FAKE_VISIBILITY="$3" FAKE_REPO="${4:-cwd/repo}" \
       bash "$G" >"$_g_out" 2>&1
   G_RC=$?
@@ -220,8 +222,9 @@ run_gate 'gh issue create -t x -b y' G15 PUBLIC pub/repo
 big_body=$(yes 'body line' | head -n 50000)
 run_gate "gh pr create -t x -b '${big_body}'" G16 PUBLIC
 [ "$G_RC" = 2 ] || fail_msg "G: public pr create with a large body should block (got $G_RC)"
-run_gate "gh pr create -t x -b y ${big_body}" G16b PUBLIC
-[ "$G_RC" = 2 ] || fail_msg "G: large unquoted tail after a pr create should block (got $G_RC)"
+run_gate "gh api -X POST /repos/o/r/issues -f title=x
+${big_body}" G16b PUBLIC
+[ "$G_RC" = 2 ] || fail_msg "G: gh api write followed by a large tail should block (got $G_RC)"
 
 echo "public-review-gate: checks ran"
 [ "$fail" -eq 0 ] || {
