@@ -11,10 +11,12 @@ push goes to a protected branch and is blocked.
 
 Does NOT cover force-push or production branches -- that's safety-block.py's job.
 
-Opt-out: ~/.claude/push-main-allowlist pairs an absolute repo root with the
-one push URL that repo may push main to (`<root> <push-url>` per line, `#`
-comments). The hook cannot see shell state, so the exemption covers only a
-narrow shape: the whole command is one `git push <remote> <refspec>...` with
+Listed repos: ~/.claude/push-main-allowlist pairs an absolute repo root with
+the one push URL that repo may push main to (`<root> <push-url>` per line, `#`
+comments). A matching push is not blocked but asks the user to approve it, so
+an entry added behind the user's back still cannot push main unattended. The
+hook cannot see shell state, so the prompt replaces the block only for a narrow
+shape: the whole command is one `git push <remote> <refspec>...` with
 plain-character arguments (no shell expansion) and only -u/-q/-v style flags,
 every resolved push URL of <remote> equals the listed URL, no refspec deletes a
 branch, no git redirect, config or transport variable is set, no git config
@@ -25,6 +27,7 @@ command that names the list is blocked unless it only reads it.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -324,12 +327,28 @@ def writes_allowlist(cmd: str) -> bool:
     return not all(seg and seg[0] in _READ_ONLY_COMMANDS for seg in segs)
 
 
-def scan(cmd: str, session_cwd: str | None = None) -> bool:
-    """True if the command pushes to a protected branch of a non-listed repo."""
+def scan(cmd: str, session_cwd: str | None = None) -> str | None:
+    """The decision for a push to a protected branch, or None for any other command.
+
+    "ask" when the push is a plain one from a listed repo, otherwise "block".
+    """
     segs = list(iter_segments(cmd))
     if not any(_is_push_to_protected(seg) for seg in segs):
-        return False
-    return not _is_allowlisted(segs, session_cwd)
+        return None
+    return "ask" if _is_allowlisted(segs, session_cwd) else "block"
+
+
+def ask(reason: str) -> int:
+    """Print a PreToolUse "ask" decision so the user must approve the command."""
+    decision = {
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "ask",
+            "permissionDecisionReason": f"block-push-main.py: {reason}",
+        }
+    }
+    print(json.dumps(decision))
+    return 0
 
 
 def main() -> int:
@@ -346,7 +365,7 @@ def main() -> int:
                 f"~/.claude/{_ALLOWLIST_NAME} is user-maintained; only a plain read "
                 "(cat/head/tail/less/grep/rg/wc) is allowed. Ask the user to edit it."
             )
-        hit = scan(cmd, session_cwd)
+        decision = scan(cmd, session_cwd)
     except _BranchResolutionError as exc:
         return fail_closed_unverified(
             "block-push-main.py",
@@ -356,7 +375,12 @@ def main() -> int:
         )
     except Exception as exc:  # noqa: BLE001 -- fail closed + loud
         return fail_closed("block-push-main.py", exc)
-    if hit:
+    if decision == "ask":
+        return ask(
+            f"this repo is listed in ~/.claude/{_ALLOWLIST_NAME}, "
+            "so a push to main needs your approval"
+        )
+    if decision == "block":
         return block("Use feature branches, not direct push to main")
     return 0
 

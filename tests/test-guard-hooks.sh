@@ -435,21 +435,33 @@ git -C "$other_repo" remote add origin "$allowed_url"
 mkdir -p "$allow_home/.claude"
 printf '# allowed repos\n  %s  %s  # trailing comment\n' "$allowed_repo" "$allowed_url" \
   >"$allow_home/.claude/push-main-allowlist"
-allow_rc() { # repo cmd [session-cwd]
-  jq -nc --arg c "$2" --arg d "${3:-$1}" \
+allow_out() { # repo cmd [session-cwd]: prints "<rc> <permissionDecision or none>"
+  local out rc
+  out=$(jq -nc --arg c "$2" --arg d "${3:-$1}" \
     '{tool_name:"Bash", cwd:$d, tool_input:{command:$c}}' |
-    (cd "$1" && HOME="$allow_home" "$PWD_HOOK/block-push-main.py") >/dev/null 2>&1
-  echo $?
+    (cd "$1" && HOME="$allow_home" "$PWD_HOOK/block-push-main.py") 2>/dev/null)
+  rc=$?
+  echo "$rc $(jq -r '.hookSpecificOutput.permissionDecision // "none"' <<<"${out:-null}")"
 }
+allow_rc() { # repo cmd [session-cwd]
+  allow_out "$@" | cut -d' ' -f1
+}
+# A listed repo's push to main is never silent: the user must approve it.
 expect_allowlisted() { # cmd label
-  [ "$(allow_rc "$allowed_repo" "$1")" = "0" ] || fail_msg "allowlist: $2 was blocked"
+  [ "$(allow_out "$allowed_repo" "$1")" = "0 ask" ] ||
+    fail_msg "allowlist: $2 did not ask for approval"
 }
 expect_not_allowlisted() { # cmd label
   [ "$(allow_rc "$allowed_repo" "$1")" = "2" ] || fail_msg "allowlist: $2 was allowed"
 }
+expect_read_allowed() { # cmd label
+  [ "$(allow_out "$allowed_repo" "$1")" = "0 none" ] || fail_msg "allowlist: $2 was not allowed"
+}
 expect_allowlisted "git push origin main" "push to main from a listed repo"
 expect_allowlisted "git push -u origin main" "push -u to main from a listed repo"
 expect_allowlisted "git push origin HEAD:main" "HEAD:main refspec from a listed repo"
+[ "$(allow_out "$allowed_repo" "git push origin feature")" = "0 none" ] ||
+  fail_msg "allowlist: feature push from a listed repo did not pass silently"
 [ "$(allow_rc "$other_repo" "git push origin main")" = "2" ] ||
   fail_msg "allowlist: push to main from an unlisted repo was allowed"
 [ "$(allow_rc "$allowed_repo" "git push origin main" "$other_repo")" = "2" ] ||
@@ -525,8 +537,8 @@ expect_allowlist_write_blocked "cp /tmp/x ~/.claude/push-main-allowlist"
 expect_allowlist_write_blocked "sed -i '' s/a/b/ ~/.claude/push-main-allowlist"
 expect_allowlist_write_blocked "bash -c 'echo x >~/.claude/push-main-allowlist'"
 expect_allowlist_write_blocked "cat /tmp/x > ~/.claude/push-main-allow\"\"list"
-expect_allowlisted "cat ~/.claude/push-main-allowlist" "reading the allowlist with cat"
-expect_allowlisted "grep repo ~/.claude/push-main-allowlist" "reading the allowlist with grep"
+expect_read_allowed "cat ~/.claude/push-main-allowlist" "reading the allowlist with cat"
+expect_read_allowed "grep repo ~/.claude/push-main-allowlist" "reading the allowlist with grep"
 # The allowlist file itself: absent, or a relative entry, exempts nothing.
 empty_home=$(mktemp -d)
 [ "$(
