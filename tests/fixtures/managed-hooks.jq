@@ -10,6 +10,24 @@ def expected_hooks:
     "recursive delete": ["PreToolUse", "Bash", wrapped("block-rm-rf.py")],
     "push to main": ["PreToolUse", "Bash", wrapped("block-push-main.py")],
     "safety block": ["PreToolUse", "Bash", wrapped("safety-block.py")],
+    "secret guard bash": ["PreToolUse", "Bash", {type: "command", command: (
+      "if [ -x \"$HOME/.local/bin/hookc\" ]; then \"$HOME/.local/bin/hookc\" -c " +
+      "\"$HOME/.claude/hooks/lib/hookc.toml\" secret-guard-bash -- " +
+      "\"$HOME/.claude/hooks/run-hook.sh\" secret-exposure-guard.py; rc=$?; case $rc in " +
+      "0|2) exit $rc;; esac; echo \"hookc gate or secret guard failed (exit $rc); " +
+      "blocking\" >&2; exit 2; fi; exec \"$HOME/.claude/hooks/run-hook.sh\" " +
+      "secret-exposure-guard.py"
+    )}],
+    "secret guard path": ["PreToolUse", "Read|Edit|NotebookEdit", {type: "command", command: (
+      "if [ -x \"$HOME/.local/bin/hookc\" ]; then \"$HOME/.local/bin/hookc\" -c " +
+      "\"$HOME/.claude/hooks/lib/hookc.toml\" secret-guard-path -- " +
+      "\"$HOME/.claude/hooks/run-hook.sh\" secret-exposure-guard.py; rc=$?; case $rc in " +
+      "0|2) exit $rc;; esac; echo \"hookc gate or secret guard failed (exit $rc); " +
+      "blocking\" >&2; exit 2; fi; exec \"$HOME/.claude/hooks/run-hook.sh\" " +
+      "secret-exposure-guard.py"
+    )}],
+    "secret gap guard": ["PreToolUse", "Bash|Grep|Edit|Write|MultiEdit",
+      wrapped("secret-gap-guard.py")],
     "merge warning": ["PreToolUse", "Bash", wrapped("warn-merge-after-pr.sh")],
     "public review": ["PreToolUse", "Bash", wrapped("gate-public-review.sh")],
     "safety warning": ["PreToolUse", "Edit|Write", wrapped("safety-warn.sh")],

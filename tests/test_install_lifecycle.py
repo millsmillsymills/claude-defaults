@@ -29,7 +29,7 @@ class InstallLifecycle(unittest.TestCase):
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
-        root = Path(scratch.name)
+        root = Path(scratch.name).resolve()
         self.home = root / "sample  home"
         self.claude = self.home / ".claude"
         self.repo = root / "sample repo"
