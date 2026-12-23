@@ -64,21 +64,26 @@ bash "${REPO_DIR}/scripts/doctor.sh" --quick >/dev/null 2>&1 || true
 [ -L "${CLAUDE_DIR}/hooks/safety-block.py" ] || fail "doctor did not recreate missing symlink"
 pass "doctor recreates missing symlink"
 
-# --- Test 8: a security .py hook with python3 unavailable warns on stderr ---
-# Build a PATH dir with the utils the wrapper needs (bash, mkdir, date, readlink,
-# dirname) but deliberately NOT python3, so `command -v python3` fails and the
-# security-skip branch fires. An empty PATH would break bash itself (exit 127).
+# --- Test 8: a security .py hook with python3 unavailable fails closed ---
+# Build a PATH dir with the utils the wrapper needs but deliberately NOT
+# python3, so `command -v python3` fails. On PreToolUse that blocks (exit 2);
+# with CLAUDE_HOOKS_FAIL_OPEN=1 it is the old loud skip (exit 0). An empty PATH
+# would break bash itself (exit 127).
 rm -f "${CLAUDE_DIR}/logs/hook-errors.log"
 nopy_bin="$(mktemp -d)"
-for u in bash mkdir date readlink dirname; do
+for u in bash mkdir date readlink dirname mktemp cat grep head tail sed tr rm; do
   src="$(command -v "$u")" && ln -s "$src" "${nopy_bin}/${u}"
 done
-out=$(echo '{}' | PATH="$nopy_bin" "${nopy_bin}/bash" "$WRAP" safety-block.py 2>&1) && rc=0 || rc=$?
+payload='{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"ls"}}'
+out=$(echo "$payload" | PATH="$nopy_bin" "${nopy_bin}/bash" "$WRAP" safety-block.py 2>&1) && rc=0 || rc=$?
+[ "$rc" = "2" ] || fail "python3-missing security hook returned $rc (want 2)"
+echo "$out" | grep -q "needs python3" || fail "no stderr reason on python3-missing block"
+out=$(echo "$payload" | CLAUDE_HOOKS_FAIL_OPEN=1 PATH="$nopy_bin" "${nopy_bin}/bash" "$WRAP" safety-block.py 2>&1) && rc=0 || rc=$?
 rm -rf "$nopy_bin"
-[ "$rc" = "0" ] || fail "python3-missing security hook returned $rc (want 0)"
+[ "$rc" = "0" ] || fail "python3-missing security hook with CLAUDE_HOOKS_FAIL_OPEN=1 returned $rc (want 0)"
 echo "$out" | grep -q "SECURITY hook" || fail "no stderr warning on security skip"
 [ ! -e "${CLAUDE_DIR}/logs/hook-errors.log" ] || fail "unsafe fallback wrote a diagnostic"
-pass "security hook skip warns without writing through an unverified path"
+pass "python3-missing security hook fails closed, or skips loudly when fail-open is chosen"
 
 # --- Test 9: doctor --quick prunes a dangling repo-pointing symlink ---
 ln -s "${REPO_DIR}/hooks/renamed-away.sh" "${CLAUDE_DIR}/hooks/renamed-away.sh"
