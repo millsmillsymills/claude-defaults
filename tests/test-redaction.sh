@@ -98,10 +98,10 @@ for c in "${cases[@]}"; do
   payload=$(jq -nc --arg v "$inp" '{value: $v}')
   out=$(echo "$payload" | python3 hooks/lib/redact.py)
   val=$(echo "$out" | jq -r '.value')
-  if ! echo "$val" | grep -qF -e "$must"; then
+  if ! grep -qF -e "$must" <<<"$val"; then
     fail_msg "input=$inp -> $val (missing $must)"
   fi
-  if echo "$val" | grep -qF -e "$mustnot"; then
+  if grep -qF -e "$mustnot" <<<"$val"; then
     fail_msg "input=$inp -> $val (still contains $mustnot)"
   fi
 done
@@ -190,9 +190,9 @@ rm -f "$tmplog"
 # H4: PEM private key blocks (multiline; needs DOTALL pattern)
 pem=$(printf -- '-----BEGIN RSA PRIVATE KEY-----\nMIIEsecretbodyABC\n-----END RSA PRIVATE KEY-----')
 pem_out=$(jq -nc --arg v "$pem" '{value:$v}' | python3 hooks/lib/redact.py | jq -r '.value')
-echo "$pem_out" | grep -qF '***PRIVATE_KEY***' ||
+grep -qF '***PRIVATE_KEY***' <<<"$pem_out" ||
   fail_msg "PEM key not redacted: $pem_out"
-if echo "$pem_out" | grep -qF 'MIIEsecretbodyABC'; then
+if grep -qF 'MIIEsecretbodyABC' <<<"$pem_out"; then
   fail_msg "PEM key body leaked: $pem_out"
 fi
 
@@ -243,9 +243,9 @@ echo "$camel_neg_out" | jq -e '.tokenizer=="gpt"' >/dev/null ||
 # DOTALL PRIVATE KEY pattern, no dedicated pattern needed.
 gcp_pem=$(printf -- '-----BEGIN PRIVATE KEY-----\nMIIEvgIBADANBgkqGCPserviceacct\n-----END PRIVATE KEY-----')
 gcp_out=$(jq -nc --arg v "$gcp_pem" '{value:$v}' | python3 hooks/lib/redact.py | jq -r '.value')
-echo "$gcp_out" | grep -qF '***PRIVATE_KEY***' ||
+grep -qF '***PRIVATE_KEY***' <<<"$gcp_out" ||
   fail_msg "#3: GCP PEM key not redacted: $gcp_out"
-if echo "$gcp_out" | grep -qF 'MIIEvgIBADANBgkqGCPserviceacct'; then
+if grep -qF 'MIIEvgIBADANBgkqGCPserviceacct' <<<"$gcp_out"; then
   fail_msg "#3: GCP PEM key body leaked: $gcp_out"
 fi
 
@@ -253,7 +253,7 @@ fi
 err=$(printf 'not-json{' | python3 hooks/lib/redact.py 2>&1 >/dev/null)
 rc=$?
 [ "$rc" -eq 1 ] || fail_msg "invalid JSON did not exit 1 (rc=$rc)"
-echo "$err" | grep -qF 'not valid JSON' ||
+grep -qF 'not valid JSON' <<<"$err" ||
   fail_msg "invalid JSON missing 'not valid JSON' message: $err"
 
 if [ "$fail" -eq 0 ]; then

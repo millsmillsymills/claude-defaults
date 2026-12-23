@@ -13,7 +13,7 @@ input=$(cat)
 fp=$(printf '%s' "$input" | jq -r '.tool_input.file_path // ""' 2>/dev/null || echo "")
 [ -n "$fp" ] || exit 0
 
-if printf '%s' "$fp" | grep -qE '(\.env(\.[^/]+)?$|/credentials([._-][^/]+)?(\.[a-z]+)?$|secrets?\.(json|ya?ml)$|\.pem$|\.key$|id_rsa(\.|$)|\.p12$|\.pfx$|\.gpg$)'; then
+if grep -qE '(\.env(\.[^/]+)?$|/credentials([._-][^/]+)?(\.[a-z]+)?$|secrets?\.(json|ya?ml)$|\.pem$|\.key$|id_rsa(\.|$)|\.p12$|\.pfx$|\.gpg$)' <<<"$fp"; then
   msg="Editing a sensitive-looking file (${fp}). Verify it is in .gitignore; never hardcode secrets (use env vars or a secrets manager); run 'git status' after editing to confirm it will not be committed."
   jq -nc --arg c "$msg" \
     '{hookSpecificOutput:{hookEventName:"PreToolUse",additionalContext:$c}}'

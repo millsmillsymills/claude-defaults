@@ -27,7 +27,7 @@ WRAP="${CLAUDE_DIR}/hooks/run-hook.sh"
 # --- Test 1: missing hook fails open (exit 0, warns on stderr) ---
 out=$(echo '{}' | bash "$WRAP" no-such-hook.sh 2>&1) && rc=0 || rc=$?
 [ "$rc" = "0" ] || fail "missing hook returned $rc (want 0)"
-echo "$out" | grep -q "not found" || fail "missing hook did not warn"
+grep -q "not found" <<<"$out" || fail "missing hook did not warn"
 pass "missing hook fails open with warning"
 
 # --- Test 2: no hook name fails open (exit 0) ---
@@ -77,11 +77,11 @@ done
 payload='{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"ls"}}'
 out=$(echo "$payload" | PATH="$nopy_bin" "${nopy_bin}/bash" "$WRAP" safety-block.py 2>&1) && rc=0 || rc=$?
 [ "$rc" = "2" ] || fail "python3-missing security hook returned $rc (want 2)"
-echo "$out" | grep -q "needs python3" || fail "no stderr reason on python3-missing block"
+grep -q "needs python3" <<<"$out" || fail "no stderr reason on python3-missing block"
 out=$(echo "$payload" | CLAUDE_HOOKS_FAIL_OPEN=1 PATH="$nopy_bin" "${nopy_bin}/bash" "$WRAP" safety-block.py 2>&1) && rc=0 || rc=$?
 rm -rf "$nopy_bin"
 [ "$rc" = "0" ] || fail "python3-missing security hook with CLAUDE_HOOKS_FAIL_OPEN=1 returned $rc (want 0)"
-echo "$out" | grep -q "SECURITY hook" || fail "no stderr warning on security skip"
+grep -q "SECURITY hook" <<<"$out" || fail "no stderr warning on security skip"
 [ ! -e "${CLAUDE_DIR}/logs/hook-errors.log" ] || fail "unsafe fallback wrote a diagnostic"
 pass "python3-missing security hook fails closed, or skips loudly when fail-open is chosen"
 

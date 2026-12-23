@@ -108,7 +108,8 @@ jq -e '
   ([.hooks.PreToolUse[].hooks[]|select(.type=="command" and .command=="$HOME/.claude/hooks/run-hook.sh block-rm-rf.py")]|length == 1)' "$f" >/dev/null
 jq -e '
   [.hooks.SessionEnd[].hooks[].command|select(. == "$HOME/.claude/hooks/custom-cleanup.sh")]|length == 1' "$f" >/dev/null
-if jq -r '.hooks.SessionEnd[].hooks[].command' "$f" | grep -q 'log-rotate.sh'; then
+session_end_cmds=$(jq -r '.hooks.SessionEnd[].hooks[].command' "$f")
+if grep -q 'log-rotate.sh' <<<"$session_end_cmds"; then
   echo "retired payload rotation remains active" >&2
   exit 1
 fi

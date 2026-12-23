@@ -214,6 +214,15 @@ run_gate 'gh issue comment 1 -b hi' G15 PRIVATE priv/repo
 run_gate 'gh issue create -t x -b y' G15 PUBLIC pub/repo
 [ "$G_RC" = 2 ] || fail_msg "G: stale private cache must not exempt a different public repo"
 
+# A many-line command far larger than a pipe buffer: grep -q matches on the first
+# line and exits, so a writer piped into it would take SIGPIPE and, under
+# pipefail, turn the match into a miss that skips the gate.
+big_body=$(yes 'body line' | head -n 50000)
+run_gate "gh pr create -t x -b '${big_body}'" G16 PUBLIC
+[ "$G_RC" = 2 ] || fail_msg "G: public pr create with a large body should block (got $G_RC)"
+run_gate "gh pr create -t x -b y ${big_body}" G16b PUBLIC
+[ "$G_RC" = 2 ] || fail_msg "G: large unquoted tail after a pr create should block (got $G_RC)"
+
 echo "public-review-gate: checks ran"
 [ "$fail" -eq 0 ] || {
   echo "FAILED: $fail check(s)" >&2

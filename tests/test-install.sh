@@ -305,7 +305,7 @@ backup_count() { find "$TEST_HOME8/.claude/backups" -maxdepth 1 -name 'pre-claud
 backups_before=$(backup_count)
 cp "$TEST_HOME8/.claude/settings.json" "$TEST_HOME8/before.json"
 out=$(bash "$REPO_DIR/scripts/install.sh" settings 2>&1) || fail_msg "#71: no-op re-install failed"
-echo "$out" | grep -q "already up to date" || fail_msg "#71: unchanged re-run did not report a no-op skip"
+grep -q "already up to date" <<<"$out" || fail_msg "#71: unchanged re-run did not report a no-op skip"
 [ "$(backup_count)" = "$backups_before" ] || fail_msg "#71: no-op re-run created a backup"
 cmp -s "$TEST_HOME8/before.json" "$TEST_HOME8/.claude/settings.json" || fail_msg "#71: no-op re-run rewrote settings.json"
 
@@ -319,7 +319,7 @@ jq 'del(.permissions.deny[] | select(. == "Bash(rm -rf *)"))' \
   "$TEST_HOME8/.claude/settings.json" >"$TEST_HOME8/.claude/settings.json.t"
 mv "$TEST_HOME8/.claude/settings.json.t" "$TEST_HOME8/.claude/settings.json"
 out=$(bash "$REPO_DIR/scripts/install.sh" settings 2>&1) || fail_msg "#71: re-merge after drift failed"
-echo "$out" | grep -q "merged settings" || fail_msg "#71: drifted re-run skipped instead of re-merging"
+grep -q "merged settings" <<<"$out" || fail_msg "#71: drifted re-run skipped instead of re-merging"
 got=$(jq -r '[.permissions.deny[] | select(. == "Bash(rm -rf *)")] | length' "$TEST_HOME8/.claude/settings.json")
 [ "$got" = "1" ] || fail_msg "#71: template deny entry not propagated on re-run (count=$got)"
 export HOME="$HOME2_OLD"
@@ -387,7 +387,7 @@ unset IFS
 out=$(PATH="$nojq_bin" bash "$REPO_DIR/scripts/install.sh" settings 2>&1)
 rc=$?
 [ "$rc" -eq 0 ] || fail_msg "#87-jq: install exited $rc with jq absent (expected 0)"
-echo "$out" | grep -q "cannot install settings" || fail_msg "#87-jq: no refusal warning when jq absent"
+grep -q "cannot install settings" <<<"$out" || fail_msg "#87-jq: no refusal warning when jq absent"
 [ -e "$TEST_HOME11/.claude/settings.json" ] && fail_msg "#87-jq: settings.json created despite jq absent"
 rm -rf "$nojq_bin"
 export HOME="$HOME2_OLD"
@@ -405,7 +405,7 @@ mv "$TEST_HOME12/.claude/settings.json" "$TEST_HOME12/.claude/real-settings.json
 ln -s "$TEST_HOME12/.claude/real-settings.json" "$TEST_HOME12/.claude/settings.json"
 sym_before=$(find "$TEST_HOME12/.claude/backups" -maxdepth 1 -name 'pre-claude-defaults-*' 2>/dev/null | wc -l)
 out=$(bash "$REPO_DIR/scripts/install.sh" settings 2>&1) || fail_msg "#87-sym: re-install over symlink failed"
-echo "$out" | grep -q "already up to date" || fail_msg "#87-sym: up-to-date symlink did not skip as a no-op"
+grep -q "already up to date" <<<"$out" || fail_msg "#87-sym: up-to-date symlink did not skip as a no-op"
 [ -L "$TEST_HOME12/.claude/settings.json" ] || fail_msg "#87-sym: no-op converted the symlink into a plain file"
 sym_after=$(find "$TEST_HOME12/.claude/backups" -maxdepth 1 -name 'pre-claude-defaults-*' 2>/dev/null | wc -l)
 [ "$sym_before" = "$sym_after" ] || fail_msg "#87-sym: no-op symlink re-run created a backup"
@@ -450,8 +450,8 @@ mkdir -p "$TEST_HOME14/.claude"
 bash "$REPO_DIR/scripts/install.sh" settings >/dev/null || fail_msg "#87-force: seed install failed"
 before=$(jq '[.hooks.PreToolUse[]?.hooks[]?] | length' "$TEST_HOME14/.claude/settings.json")
 out=$(bash "$REPO_DIR/scripts/install.sh" --force settings 2>&1) || fail_msg "#87-force: --force re-install failed"
-echo "$out" | grep -q "merged settings" || fail_msg "#87-force: --force on identical file skipped instead of rewriting"
-echo "$out" | grep -q "already up to date" && fail_msg "#87-force: --force took the no-op skip path"
+grep -q "merged settings" <<<"$out" || fail_msg "#87-force: --force on identical file skipped instead of rewriting"
+grep -q "already up to date" <<<"$out" && fail_msg "#87-force: --force took the no-op skip path"
 ls -d "$TEST_HOME14/.claude/backups/pre-claude-defaults-"* >/dev/null 2>&1 || fail_msg "#87-force: --force rewrite created no backup"
 after=$(jq '[.hooks.PreToolUse[]?.hooks[]?] | length' "$TEST_HOME14/.claude/settings.json")
 [ "$before" = "$after" ] || fail_msg "#87-force: PreToolUse entries grew $before -> $after under --force"
