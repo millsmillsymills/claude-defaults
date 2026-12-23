@@ -226,6 +226,136 @@ run_gate "gh api -X POST /repos/o/r/issues -f title=x
 ${big_body}" G16b PUBLIC
 [ "$G_RC" = 2 ] || fail_msg "G: gh api write followed by a large tail should block (got $G_RC)"
 
+# Shell spellings that run the same write must be gated like the plain form.
+# Each case is checked from a PRIVATE cwd against a write the shell sends to
+# pub/repo, so an exemption can only come from misreading the command.
+while IFS= read -r spelled; do
+  run_gate "$spelled" G17 PRIVATE priv/repo
+  [ "$G_RC" = 2 ] || fail_msg "G: respelled public write should block (got $G_RC): $spelled"
+done <<'EOF'
+gh pr create -R pub/repo -t x -b 'see -R priv/repo'
+gh pr create -t x -b "see -R priv/repo" -R pub/repo
+gh pr create -t x -b y -R priv/repo -R pub/repo
+gh -R pub/repo "pr" create -t x -b y
+gh -R pub/repo 'issue' "comment" 1 -b hi
+g\h -R pub/repo pr create -t x -b y
+gh -R pub/repo p\r create -t x -b y
+"gh" -R pub/repo pr create -t x -b y
+gh -R pub/repo $'pr' create -t x -b y
+gh -R "pub/repo" pr create -t x -b y
+gh "api" -X POST /repos/pub/repo/issues -f title=x
+gh pr create -R pub/repo --title "-R=priv/x" -b y
+gh pr create -R pub/repo --title fix-R=priv/x -b y
+gh pr create -Rpub/repo -t x -b y
+gh pr create -R pub/repo -t x -b y && gh pr view -R priv/x
+gh api repos/pub/repo/issues -f title=t -f body=--repo=priv/y
+echo $'\'' ; gh pr create -R pub/repo -t x ; echo $'\''
+$'\x67h' -R pub/repo pr create -t x -b y
+$'\147\150' -R pub/repo pr create -t x -b y
+gh -R pub/repo $"pr" create -t x -b y
+echo "$(gh pr create -R pub/repo -t x -b y)"
+bash -c 'gh pr create -R pub/repo -t x -b y'
+eval "gh pr create -R pub/repo -t x -b y"
+gh pr create>/dev/null -R pub/repo -t a -b b
+gh>/dev/null -R pub/repo pr create -t a -b b
+gh -R pub/repo pr>/dev/null create -t a -b b
+gh -R pub/repo pr comment<&- 1 -b x
+gh api>/dev/null repos/pub/repo/issues -f title=x
+(gh -R pub/repo pr ready)
+x=$(gh -R pub/repo pr ready)
+gh issue new -R pub/repo -t a -b b
+gh pr new -R pub/repo -t a -b b
+gh pr revert 12 -R pub/repo
+gh pr -R pub/repo create -t a -b b
+gh issue --repo pub/repo comment 1 -b x
+gh pr comment https://github.com/pub/repo/pull/1 -b x
+GH_REPO=pub/repo gh issue create -t a -b b
+cd ../pubrepo && gh pr create -t a -b b
+gh api -X POST /repositories/123/issues -f title=x
+gh api repos/pub/repo/issues -ftitle=x
+gh api repos/pub/repo/issues -iXPOST
+gh api graphql -F query=@q.gql
+gh api graphql --input q.json
+gh -R pub/repo pr {create,} -t a -b b
+gh -R pub/repo pr cr$()eate -t a -b b
+gh -R pub/repo pr ${u:-create} -t a -b b
+$(which gh) -R pub/repo pr create -t a -b b
+bash -lc "gh pr create -R pub/repo -t a -b b"
+bash -ec 'gh pr create -R pub/repo -t a'
+sh -c -- 'gh pr create -R pub/repo -t a'
+EOF
+run_gate "gh -R pub/repo pr \\
+  create -t x -b y" G17 PRIVATE priv/repo
+[ "$G_RC" = 2 ] || fail_msg "G: line continuation before the action should block (got $G_RC)"
+run_gate "gh -R pub/repo \\
+  pr create -t x -b y" G17 PRIVATE priv/repo
+[ "$G_RC" = 2 ] || fail_msg "G: line continuation before the subcommand should block (got $G_RC)"
+run_gate "g\\
+h -R pub/repo pr create -t x -b y" G17 PRIVATE priv/repo
+[ "$G_RC" = 2 ] || fail_msg "G: line continuation inside gh should block (got $G_RC)"
+
+# An apostrophe in a heredoc body or a comment is not a quote to bash, so it
+# must not hide a write on a later line.
+run_gate "git commit -F - <<EOF
+Don't panic
+EOF
+git push -u origin HEAD && gh pr create --fill" G18 PUBLIC
+[ "$G_RC" = 2 ] || fail_msg "G: apostrophe in a heredoc body hid a later write (got $G_RC)"
+run_gate "# don't forget
+gh pr create --fill
+# that's it" G18 PUBLIC
+[ "$G_RC" = 2 ] || fail_msg "G: apostrophe in a comment hid a later write (got $G_RC)"
+# An escaped quote does not end a double-quoted literal.
+run_gate 'echo "say \"gh issue create -t x\" now"' G18 PUBLIC
+[ "$G_RC" = 0 ] || fail_msg "G: escaped quotes inside a literal should not end it (got $G_RC)"
+# But an escaped quote outside any literal does not start one either.
+run_gate 'echo \"; gh pr create -R pub/repo -t x -b y; echo \"' G18 PRIVATE priv/repo
+[ "$G_RC" = 2 ] || fail_msg "G: escaped quotes around a real write should not hide it (got $G_RC)"
+
+# Quote state thrown off by a comment, heredoc or nested quote must not hide a
+# write between two multi-line strings.
+for lead in "# don't" "cat <<'EOF'
+it's
+EOF" "echo \"\$(printf '\"')\""; do
+  run_gate "$lead
+echo \"a
+b\"; gh pr create -R pub/repo -t a -b b; echo \"
+c\"" G21 PRIVATE priv/repo
+  [ "$G_RC" = 2 ] || fail_msg "G: write between multi-line strings after '${lead%%$'\n'*}' should block (got $G_RC)"
+done
+
+# A count in a read-only pipeline is not a shell's -c.
+run_gate 'gh pr view 1 --json body -q .body | grep -c "gh pr create"' G22 PUBLIC
+[ "$G_RC" = 0 ] || fail_msg "G: grep -c on a quoted gh literal should not be gated (got $G_RC)"
+
+# gh api reads with fields and an explicit GET, and graphql reads whose only
+# "mutation" is part of another word, are not writes.
+run_gate "gh api -X GET search/issues -f q=repo:o/r" G23 PUBLIC
+[ "$G_RC" = 0 ] || fail_msg "G: gh api -X GET with fields should not be gated (got $G_RC)"
+run_gate "gh api repos/o/r/pulls -f state=open --method GET" G23 PUBLIC
+[ "$G_RC" = 0 ] || fail_msg "G: gh api --method GET with fields should not be gated (got $G_RC)"
+run_gate "gh api -X GET -X POST repos/o/r/issues -f title=x" G23 PUBLIC
+[ "$G_RC" = 2 ] || fail_msg "G: a mutating method next to GET should still block (got $G_RC)"
+run_gate "gh api graphql -f query='{ repository(owner:\"o\", name:\"mutations\") { id } }'" G23 PUBLIC
+[ "$G_RC" = 0 ] || fail_msg "G: graphql read naming 'mutations' should not be gated (got $G_RC)"
+
+# Normal writes to a private repo stay exempt from a public checkout.
+run_gate "gh pr create -R \"priv/repo\" -t x -b \"it's fine
+second line\"" G19 PUBLIC pub/repo
+[ "$G_RC" = 0 ] || fail_msg "G: quoted private -R with a multi-line body should be exempt (got $G_RC)"
+run_gate "gh issue comment 3 -R priv/repo -b 'see gh pr create docs'" G19 PUBLIC pub/repo
+[ "$G_RC" = 0 ] || fail_msg "G: private write quoting a gh command should be exempt (got $G_RC)"
+
+# Without its scrubber the gate cannot read the command, so it blocks.
+NOLIB="$(mktemp -d)"
+cp "$G" "$NOLIB/gate.sh"
+jq -nc '{tool_name:"Bash",tool_input:{command:"gh pr create -t x"},session_id:"G20"}' |
+  HOME="$TMPHOME" PATH="$BIN:$PATH" FAKE_VISIBILITY=PRIVATE bash "$NOLIB/gate.sh" >"$_g_out" 2>&1
+G_RC=$?
+rm -r "$NOLIB"
+[ "$G_RC" = 2 ] || fail_msg "G: missing gate_scrub.awk should fail closed (got $G_RC)"
+grep -q 'gate_scrub.awk' "$_g_out" || fail_msg "G: missing-scrubber message should name the file"
+
 echo "public-review-gate: checks ran"
 [ "$fail" -eq 0 ] || {
   echo "FAILED: $fail check(s)" >&2
