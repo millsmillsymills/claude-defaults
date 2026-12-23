@@ -9,7 +9,7 @@ check_managed_hooks template settings.json
 # 2. Every hook script referenced in settings.json exists in hooks/
 # shellcheck disable=SC2016  # $HOME is a literal in the JSON command strings, not expanded here
 referenced=$(jq -r '.. | objects | .command? // empty' settings.json |
-  grep -oE '\$HOME/\.claude/hooks/[a-zA-Z0-9_.-]+' |
+  grep -oE '\$HOME/\.claude/hooks/[a-zA-Z0-9_./-]+' |
   sed 's|\$HOME/\.claude/hooks/||' | sort -u)
 fail=0
 for f in $referenced; do

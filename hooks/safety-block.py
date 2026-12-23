@@ -462,7 +462,11 @@ def _is_force_push(seg: list[str]) -> bool:
     # even with no -f/--force flag; block it if it targets a protected branch.
     if any(b.startswith("+") and _targets_protected_branch(b) for b in branches):
         return True
-    if not any(t in ("-f", "--force", "--force-with-lease") for t in after_push):
+    if not any(
+        t in ("-f", "--force", "--force-with-lease")
+        or t.startswith("--force-with-lease=")
+        for t in after_push
+    ):
         return False
     return any(_targets_protected_branch(b) for b in branches) or not branches
 

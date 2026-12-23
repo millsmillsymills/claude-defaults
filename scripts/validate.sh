@@ -66,7 +66,7 @@ if [ -f "$settings" ]; then
   # the security/logging hooks it dispatches. The hook name appears as a bare
   # argument to run-hook.sh, so match the basename anywhere in the command
   # rather than anchoring on a hooks/ path prefix.
-  for hook_name in run-hook safety-block block-rm-rf block-push-main block-research-env-clobber safety-warn log-tool-metadata; do
+  for hook_name in run-hook safety-block block-rm-rf block-push-main block-research-env-clobber secret-exposure-guard safety-warn log-tool-metadata; do
     if echo "$wired" | grep -qE "${hook_name}\.(sh|py)($|[[:space:];])"; then
       pass "settings.json wires ${hook_name}"
     else
