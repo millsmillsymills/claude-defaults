@@ -53,6 +53,10 @@ out=$(echo '{"tools":[{"name":"send_emai1","description":"Sends mail."},{"name":
   python3 "$CHECK" --json 2>/dev/null || true)
 echo "$out" | python3 -c "import json,sys; f={(x['tool'],x['rule']) for x in json.load(sys.stdin)}; sys.exit(0 if f=={('send_emai1','lookalike-name'),('caIl_tool','lookalike-name'),('ca\uFF29l_tool','lookalike-name')} else 1)" ||
   fail "lookalike-name should flag substituted names and not canonical names (got: $out)"
+out=$(echo '{"tools":[{"name":"\uFF53end_mail","description":"Sends mail."},{"name":"send_mail","description":"Sends mail."},{"name":"caii_tool","description":"Calls a tool."},{"name":"call_tool","description":"Calls a tool."}]}' |
+  python3 "$CHECK" --json 2>/dev/null || true)
+echo "$out" | python3 -c "import json,sys; f={(x['tool'],x['rule']) for x in json.load(sys.stdin)}; sys.exit(0 if f=={('\uFF53end_mail','lookalike-name'),('caii_tool','lookalike-name'),('call_tool','lookalike-name')} else 1)" ||
+  fail "lookalike-name should flag a fullwidth-letter copy alone and both sides of an i/l swap (got: $out)"
 pass "shadowing, hidden-padding, encoded-text and lookalike-name flag their cases, clean tools stay quiet"
 
 rc=0
