@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check that every command in a Codex hooks.json points at something that runs.
+"""Check that every command in a Codex hooks config points at something that runs.
 
 Codex runs each hook command with the shell. A command whose script is missing
 exits 127 ("command not found"), Codex reports "hook exited with code 127" on
@@ -8,18 +8,21 @@ never ran looks like a noisy but harmless warning. This happens when a hooks
 file is copied from ~/.claude/settings.json (for example by an import from
 Claude Code) with its paths rewritten to ~/.codex but the scripts left behind.
 
-The check reads $CODEX_HOME/hooks.json (default ~/.codex/hooks.json), or the
-file given with --file, and for each command hook:
+Codex reads user hooks from $CODEX_HOME/hooks.json and from the [hooks] table
+of $CODEX_HOME/config.toml (default $CODEX_HOME is ~/.codex), and loads both
+when both exist. The check reads both, or only the file given with --file
+(read as TOML when its name ends in .toml), and for each command hook:
 
   FAIL  the program or script it runs does not exist, is not executable when
         run directly, or is not on PATH; or the command runs run-hook.sh and
         the hook it names is in neither place run-hook.sh looks.
   WARN  the script path is relative, so it resolves against the session's
         working directory and breaks in any other directory.
-  SKIP  the command is a shell expression or uses a variable this check
-        cannot expand (for example $PLUGIN_ROOT); it is reported, not judged.
-        A shell expression still fails when a script path it spells out
-        (from $HOME, $CODEX_HOME, ~ or /, ending in .sh or .py) is missing.
+  SKIP  the command is a shell expression, runs inline code (bash -c,
+        python3 -m and the like), or uses a variable this check cannot expand
+        (for example $PLUGIN_ROOT); it is reported, not judged. A shell
+        expression still fails when a script path it spells out (from $HOME,
+        $CODEX_HOME, ~ or /, ending in .sh or .py) is missing.
 
 run-hook.sh looks for the hook it names first in ~/.claude/hooks/ and then
 beside its own resolved location, and it writes its logs under ~/.claude.
@@ -27,7 +30,7 @@ Codex hooks that go through it therefore depend on the Claude install; the
 check says so once when it sees one.
 
 Only reads files. Exit 0 when nothing fails (including when there is no hooks
-file), 1 when any command fails or the file cannot be read, 2 on bad usage.
+config), 1 when any command fails or a file cannot be read, 2 on bad usage.
 """
 
 from __future__ import annotations
@@ -40,6 +43,7 @@ import shlex
 import shutil
 import sys
 from pathlib import Path
+from typing import NamedTuple
 
 INTERPRETERS = {
     "bash",
@@ -52,6 +56,7 @@ INTERPRETERS = {
     "perl",
     "ruby",
 }
+INLINE_CODE_FLAGS = {"-c", "-e", "-m"}
 SHELL_WORDS = {
     "if",
     "then",
@@ -75,17 +80,68 @@ EMBEDDED_SCRIPT = re.compile(
 )
 
 
-def hooks_file(path_arg: str | None) -> Path:
+class Result(NamedTuple):
+    status: str
+    detail: str
+    uses_run_hook: bool = False
+
+
+class LoadError(Exception):
+    """A hooks config exists but cannot be read as one."""
+
+
+class TomlUnavailable(LoadError):
+    """This Python has no tomllib (3.10 and older), so config.toml cannot be read here."""
+
+
+def config_files(codex_home: Path, path_arg: str | None) -> list[Path]:
     if path_arg:
-        return Path(path_arg)
-    codex_home = os.environ.get("CODEX_HOME") or os.path.join(
-        os.path.expanduser("~"), ".codex"
-    )
-    return Path(codex_home) / "hooks.json"
+        return [Path(path_arg)]
+    return [codex_home / "hooks.json", codex_home / "config.toml"]
+
+
+def codex_home_dir() -> Path:
+    default = os.path.join(os.path.expanduser("~"), ".codex")
+    return Path(os.environ.get("CODEX_HOME") or default)
+
+
+def load_hooks(path: Path) -> object:
+    """The hooks table of one config file: hooks.json's "hooks" or config.toml's [hooks]."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise LoadError(str(exc)) from exc
+    if path.suffix == ".toml":
+        document = parse_toml(text)
+    else:
+        try:
+            document = json.loads(text)
+        except ValueError as exc:
+            raise LoadError(f"not valid JSON: {exc}") from exc
+    if not isinstance(document, dict):
+        raise LoadError("top level is not an object")
+    hooks = document.get("hooks", {})
+    if not isinstance(hooks, dict):
+        raise LoadError('"hooks" is not a table of events')
+    return hooks
+
+
+def parse_toml(text: str) -> object:
+    try:
+        import tomllib
+    except ModuleNotFoundError as exc:
+        version = ".".join(str(part) for part in sys.version_info[:2])
+        raise TomlUnavailable(
+            f"Python {version} has no tomllib; run with Python 3.11+"
+        ) from exc
+    try:
+        return tomllib.loads(text)
+    except tomllib.TOMLDecodeError as exc:
+        raise LoadError(f"not valid TOML: {exc}") from exc
 
 
 def commands(node: object, event: str = "") -> list[tuple[str, str]]:
-    """Every (event, command) pair in a hooks document, wherever it sits."""
+    """Every (event, command) pair under a hooks table, wherever it sits."""
     found: list[tuple[str, str]] = []
     if isinstance(node, dict):
         cmd = node.get("command")
@@ -110,12 +166,7 @@ def expand(word: str, env: dict[str, str]) -> str | None:
     return VARIABLE.sub(lambda m: env[m.group(1)], word)
 
 
-def run_hook_dirs(script: Path, env: dict[str, str]) -> list[Path]:
-    """The two places run-hook.sh looks for the hook it is asked to run."""
-    return [Path(env["HOME"]) / ".claude" / "hooks", script.resolve().parent]
-
-
-def check_expression(cmd: str, env: dict[str, str]) -> tuple[str, str, bool]:
+def check_expression(cmd: str, env: dict[str, str]) -> Result:
     """A shell expression is not run here; only scripts it names are checked."""
     missing = []
     for match in EMBEDDED_SCRIPT.finditer(cmd):
@@ -129,136 +180,175 @@ def check_expression(cmd: str, env: dict[str, str]) -> tuple[str, str, bool]:
             missing.append(path)
     uses_run_hook = "run-hook.sh" in cmd
     if missing:
-        return (
-            "FAIL",
-            "shell expression names scripts that do not exist: " + ", ".join(missing),
-            uses_run_hook,
+        detail = "shell expression names scripts that do not exist: " + ", ".join(
+            missing
         )
-    return (
-        "SKIP",
-        "shell expression; scripts it names exist, the rest is not checked",
-        uses_run_hook,
-    )
+        return Result("FAIL", detail, uses_run_hook)
+    detail = "shell expression; scripts it names exist, the rest is not checked"
+    return Result("SKIP", detail, uses_run_hook)
 
 
-def check(cmd: str, env: dict[str, str]) -> tuple[str, str, bool]:
-    """Return (status, detail, uses_run_hook) for one hook command."""
+def strip_env_prefix(words: list[str]) -> list[str]:
+    """Drop leading VAR=value words and an `env [-flags] [VAR=value]` wrapper."""
+    while words and ASSIGNMENT.match(words[0]):
+        words = words[1:]
+    if words and words[0] == "env":
+        words = words[1:]
+        while words and (words[0].startswith("-") or ASSIGNMENT.match(words[0])):
+            words = words[1:]
+    return words
+
+
+def skip_variable(word: str) -> Result:
+    return Result("SKIP", f"uses a variable this check cannot expand: {word}")
+
+
+def check(cmd: str, env: dict[str, str]) -> Result:
+    """Judge one hook command."""
     if "$(" in cmd or "`" in cmd:
         return check_expression(cmd, env)
     try:
         words = shlex.split(cmd)
     except ValueError as exc:
-        return "SKIP", f"cannot split command ({exc}), not checked", False
+        return Result("SKIP", f"cannot split command ({exc}), not checked")
     if not words:
-        return "FAIL", "empty command", False
+        return Result("FAIL", "empty command")
     if words[0] in SHELL_WORDS or any(w in SHELL_OPERATORS for w in words):
         return check_expression(cmd, env)
-
-    while words and ASSIGNMENT.match(words[0]):
-        words.pop(0)
-    if words and words[0] == "env":
-        words.pop(0)
-        while words and (words[0].startswith("-") or ASSIGNMENT.match(words[0])):
-            words.pop(0)
+    words = strip_env_prefix(words)
     if not words:
-        return "SKIP", "only variable assignments, not checked", False
+        return Result("SKIP", "only variable assignments, not checked")
+    return check_program(cmd, words, env)
 
+
+def check_program(cmd: str, words: list[str], env: dict[str, str]) -> Result:
+    """The first word is the program: an interpreter, a PATH command or a script path."""
     program = expand(words[0], env)
     if program is None:
-        return "SKIP", f"uses a variable this check cannot expand: {words[0]}", False
-
-    args = words[1:]
-    run_directly = True
-    if "/" not in program and os.path.basename(program) in INTERPRETERS:
-        if shutil.which(program, path=env.get("PATH")) is None:
-            return "FAIL", f"interpreter not on PATH: {program}", False
-        script_args = [a for a in args if not a.startswith("-")]
-        if not script_args:
-            return "SKIP", f"{program} with no script argument, not checked", False
-        script_word = script_args[0]
-        args = args[args.index(script_word) + 1 :]
-        program = expand(script_word, env)
-        if program is None:
-            return (
-                "SKIP",
-                f"uses a variable this check cannot expand: {script_word}",
-                False,
-            )
-        run_directly = False
-
+        return skip_variable(words[0])
+    if "/" not in program and program in INTERPRETERS:
+        return check_interpreted(cmd, program, words[1:], env)
     if "/" not in program:
-        if shutil.which(program, path=env.get("PATH")) is None:
-            return "FAIL", f"command not on PATH: {program}", False
-        return "OK", program, False
+        return check_on_path(program, env)
+    return check_path(program, words[1:], True, env)
 
+
+def check_interpreted(
+    cmd: str, program: str, args: list[str], env: dict[str, str]
+) -> Result:
+    """`bash script.sh`, `python3 script.py` and the like: check the script."""
+    if shutil.which(program, path=env.get("PATH")) is None:
+        return Result("FAIL", f"interpreter not on PATH: {program}")
+    for index, arg in enumerate(args):
+        if arg in INLINE_CODE_FLAGS:
+            return check_expression(cmd, env)
+        if arg.startswith("-"):
+            continue
+        script = expand(arg, env)
+        if script is None:
+            return skip_variable(arg)
+        return check_path(script, args[index + 1 :], False, env)
+    return Result("SKIP", f"{program} with no script argument, not checked")
+
+
+def check_on_path(program: str, env: dict[str, str]) -> Result:
+    if shutil.which(program, path=env.get("PATH")) is None:
+        return Result("FAIL", f"command not on PATH: {program}")
+    return Result("OK", program)
+
+
+def check_path(
+    program: str, args: list[str], run_directly: bool, env: dict[str, str]
+) -> Result:
+    """A script named by path; run_directly means it needs its own execute bit."""
     if not os.path.isabs(program):
         if not os.path.exists(program):
-            return (
-                "WARN",
-                f"relative path, depends on the working directory: {program}",
-                False,
+            return Result(
+                "WARN", f"relative path, depends on the working directory: {program}"
             )
-        return (
-            "WARN",
-            f"relative path, works only from this directory: {program}",
-            False,
+        return Result(
+            "WARN", f"relative path, works only from this directory: {program}"
         )
-
     path = Path(program)
     if not path.exists():
         hint = ""
         claude_copy = Path(env["HOME"]) / ".claude" / "hooks" / path.name
         if claude_copy.exists() and claude_copy != path:
             hint = f" (an installed copy exists at {claude_copy})"
-        return "FAIL", f"script does not exist: {path}{hint}", False
+        return Result("FAIL", f"script does not exist: {path}{hint}")
     if run_directly and not os.access(path, os.X_OK):
-        return "FAIL", f"script is not executable: {path}", False
-
+        return Result("FAIL", f"script is not executable: {path}")
     if path.name != "run-hook.sh":
-        return "OK", str(path), False
+        return Result("OK", str(path))
+    return check_run_hook(path, args, env)
+
+
+def check_run_hook(path: Path, args: list[str], env: dict[str, str]) -> Result:
+    """run-hook.sh looks in ~/.claude/hooks first, then beside its resolved self."""
     if not args:
-        return "FAIL", f"run-hook.sh is given no hook name: {cmd}", True
+        return Result("FAIL", f"run-hook.sh is given no hook name: {path}", True)
     name = args[0]
-    places = run_hook_dirs(path, env)
+    places = [Path(env["HOME"]) / ".claude" / "hooks", path.resolve().parent]
     if any((place / name).is_file() for place in places):
-        return "OK", f"{path} {name}", True
+        return Result("OK", f"{path} {name}", True)
     looked = " and ".join(str(place / name) for place in places)
-    return "FAIL", f"run-hook.sh cannot find hook {name} (looked in {looked})", True
+    return Result(
+        "FAIL", f"run-hook.sh cannot find hook {name} (looked in {looked})", True
+    )
+
+
+def report(target: Path, env: dict[str, str]) -> tuple[int, bool]:
+    """Print the findings for one config file; return (failures, uses_run_hook)."""
+    try:
+        hooks = load_hooks(target)
+    except TomlUnavailable as exc:
+        print(f"  SKIP: {target} not checked: {exc}")
+        return 0, False
+    except LoadError as exc:
+        print(f"  FAIL: cannot read {target}: {exc}")
+        return 1, False
+    found = commands(hooks)
+    print(f"  file: {target} ({len(found)} command hooks)")
+    failures = 0
+    via_run_hook = False
+    for event, cmd in found:
+        result = check(cmd, env)
+        via_run_hook = via_run_hook or result.uses_run_hook
+        if result.status == "OK":
+            continue
+        failures += result.status == "FAIL"
+        label = f" [{event}]" if event else ""
+        print(f"  {result.status}{label}: {result.detail}")
+    return failures, via_run_hook
 
 
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     parser.add_argument(
-        "--file", help="hooks.json to check (default: $CODEX_HOME/hooks.json)"
+        "--file",
+        help="one hooks config to check (default: $CODEX_HOME/hooks.json and config.toml)",
     )
     opts = parser.parse_args(argv)
 
-    target = hooks_file(opts.file)
-    if not target.exists():
-        print(f"  no Codex hooks file at {target}")
+    codex_home = codex_home_dir()
+    targets = [path for path in config_files(codex_home, opts.file) if path.exists()]
+    if not targets:
+        shown = (
+            opts.file or f"{codex_home / 'hooks.json'} or {codex_home / 'config.toml'}"
+        )
+        print(f"  no Codex hooks file at {shown}")
         return 0
-    try:
-        document = json.loads(target.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        print(f"  FAIL: cannot read {target}: {exc}")
-        return 1
 
     env = dict(os.environ)
     env.setdefault("HOME", os.path.expanduser("~"))
-    env.setdefault("CODEX_HOME", str(target.parent))
+    env.setdefault("CODEX_HOME", str(codex_home))
 
-    found = commands(document)
-    print(f"  file: {target} ({len(found)} command hooks)")
     failures = 0
     via_run_hook = False
-    for event, cmd in found:
-        status, detail, uses_run_hook = check(cmd, env)
-        via_run_hook = via_run_hook or uses_run_hook
-        if status == "OK":
-            continue
-        failures += status == "FAIL"
-        label = f" [{event}]" if event else ""
-        print(f"  {status}{label}: {detail}")
+    for target in targets:
+        file_failures, file_run_hook = report(target, env)
+        failures += file_failures
+        via_run_hook = via_run_hook or file_run_hook
 
     if via_run_hook:
         print(
@@ -268,9 +358,9 @@ def main(argv: list[str]) -> int:
         )
     if failures:
         print(
-            f"  {failures} Codex hook command(s) point at something that does not run. "
-            "Codex reports each as a failed hook (exit 127 when the script is missing) "
-            "and lets the tool call through, so these guards are not running."
+            f"  {failures} Codex hook problem(s): a command points at something that does "
+            "not run, or a config cannot be read. Codex reports a missing script as a failed "
+            "hook (exit 127) and lets the tool call through, so these guards are not running."
         )
         return 1
     print("  OK: every checked Codex hook command resolves")

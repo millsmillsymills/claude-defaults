@@ -386,7 +386,7 @@ claude-defaults/
 │   ├── uninstall.sh                # Reverse install, restore backup
 │   ├── validate.sh                 # Verify symlinks, log dir, hooks wired
 │   ├── doctor.sh                   # Self-heal: prune dangling symlinks, re-link, re-merge settings
-│   ├── check-codex-hooks.py        # Flag ~/.codex/hooks.json commands whose scripts are missing
+│   ├── check-codex-hooks.py        # Flag Codex hook commands whose scripts are missing
 │   ├── hook-events.sh              # Canonical hook-event list (sourced by install.sh + validate.sh)
 │   ├── redact-existing-logs.py     # Retro-redact secrets in already-written logs
 │   ├── check-mcp-tools.py          # Flag MCP tool descriptions that add hidden recipients

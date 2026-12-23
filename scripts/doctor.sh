@@ -11,7 +11,8 @@ set -uo pipefail
 #
 # --quick (used by the SessionStart hook) does symlink/dir repair only and
 # skips the settings.json re-merge and the Codex check, so startup stays cheap
-# and never rewrites settings.json behind the user's back. Idempotent and safe to run repeatedly.
+# and never rewrites settings.json behind the user's back. Idempotent and safe
+# to run repeatedly.
 
 REPO_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 CLAUDE_DIR="${HOME}/.claude"
@@ -110,11 +111,11 @@ if [ "$QUICK" != "1" ]; then
   bash "${REPO_DIR}/scripts/install.sh" "${settings_argv[@]}" || rc=1
 fi
 
-# Codex reads its own hooks file. One copied from this install (for example by
-# Codex's import from Claude Code) can point at scripts that were never
-# installed there; Codex then reports "hook exited with code 127" on every tool
-# call and lets the call through. Report-only: doctor never writes ~/.codex.
-# Skipped in --quick, which runs at Claude's startup.
+# Codex reads its own hooks (hooks.json and config.toml's [hooks]). One copied
+# from this install (for example by Codex's import from Claude Code) can point
+# at scripts that were never installed there; Codex then reports "hook exited
+# with code 127" on every tool call and lets the call through. Report-only:
+# doctor never writes ~/.codex. Skipped in --quick, which runs at Claude's startup.
 codex_rc=0
 if [ "$QUICK" != "1" ]; then
   echo "--- Codex hooks ---"
