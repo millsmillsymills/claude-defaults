@@ -58,7 +58,7 @@ Copy `settings.json` to `~/.claude/settings.json` (or merge entries into your ex
 - **alwaysThinkingEnabled: true** -- persists extended thinking across sessions. Toggle per-session with Option+T. Adds latency and cost on simple tasks; worth it for complex reasoning.
 - **permissions** -- deny rules that block reading credentials/secrets and editing shell config (see [Sandboxing](#sandboxing))
 - **cleanupPeriodDays: 30** -- defaults new installs to 30 days of conversation history. An installer upgrade keeps any existing explicit value; [review the migration first](docs/LOGGING.md#conversation-history)
-- **hooks** -- PreToolUse Bash guards for recursive deletion, direct protected-branch pushes, and `safety-block.py`'s extended destructive patterns; a guard that denies printing secret values (`secret-exposure-guard.py`, gated by [hookc](docs/HOOKS.md) when it is installed); a PreToolUse Edit/Write sensitive-path warning; an opt-in metadata-only PostToolUse marker; SessionStart self-heal; SessionEnd cleanup; and a Stop anti-rationalization prompt. Every command hook is dispatched through `run-hook.sh`, which makes the security hooks fail closed if they crash, hang or go missing (see [Hooks](#hooks)). To fail fast when an installed hook is changed, pin the install with Lockward ([docs/HOOKS.md](docs/HOOKS.md#pinning-the-install-with-lockward-optional))
+- **hooks** -- three PreToolUse Bash blockers (`block-rm-rf.sh`, `block-push-main.sh`, and `safety-block.py`'s extended destructive patterns), a PreToolUse guard that denies printing secret values (`secret-exposure-guard.py`, gated by [hookc](docs/HOOKS.md) when it is installed), a PreToolUse Edit/Write sensitive-path warning, an opt-in metadata-only PostToolUse marker, SessionStart self-heal, SessionEnd cleanup, and a Stop anti-rationalization prompt. Every command hook is dispatched through `run-hook.sh`, which makes the security hooks fail closed if they crash, hang or go missing (see [Hooks](#hooks)). To fail fast when an installed hook is changed, pin the install with Lockward ([docs/HOOKS.md](docs/HOOKS.md#pinning-the-install-with-lockward-optional))
 - **statusLine** -- points to the statusline script (see below)
 
 ### Project-level guard example
@@ -197,7 +197,7 @@ Guide and examples: [Automate workflows with hooks](https://docs.anthropic.com/e
 
 These are patterns to adapt, not drop-in configs. The hooks already wired in `settings.json` (blockers, the sensitive-path warning, self-heal, and the Stop prompt) are the recommended defaults. The standalone snippets below are here for inspiration -- read the code, understand what it does, and tailor it to your workflow before using it.
 
-**Destructive-command guards** (PreToolUse, in settings.json): `block-rm-rf.py` blocks `rm -rf` (points at `trash`, or `rm -r` / `find <path> -delete` on a specific path where `trash` is missing), while `block-push-main.py` requires explicit user approval for direct pushes to main/master. `safety-block.py` covers a wider set -- `dd`/`mkfs`/`wipefs` against a disk, fork bombs, `chmod -R 777` of `/` or `~`, disk-partitioning tools, and force-pushes to protected branches. All three share the `cmdscan` tokenizer, so nested `bash -c` payloads and unspaced separators are unwrapped and checked. The blocking guards exit 2; the push guard emits `permissionDecision: "ask"`, which overrides broad Bash allow rules while preserving a per-command user approval path. All are invoked via `run-hook.sh <name>`. See `hooks/block-rm-rf.py`, `hooks/block-push-main.py`, and `hooks/safety-block.py`.
+**Blocking patterns** (PreToolUse, in settings.json): Three hooks block destructive actions by default. `block-rm-rf.py` blocks `rm -rf` (points at `trash`, or `rm -r` / `find <path> -delete` on a specific path where `trash` is missing) and `block-push-main.py` blocks direct push to main/master (requires feature branches). `safety-block.py` covers a wider set -- `dd`/`mkfs`/`wipefs` against a disk, fork bombs, `chmod -R 777` of `/` or `~`, disk-partitioning tools, and force-pushes to protected branches. All three share the `cmdscan` tokenizer, so nested `bash -c` payloads and unspaced separators are unwrapped and checked. All three exit 2 with an error message that tells Claude what to do instead, and all are invoked via `run-hook.sh <name>` rather than directly. See `hooks/block-rm-rf.py`, `hooks/block-push-main.py`, and `hooks/safety-block.py`.
 
 **Desktop notifications** (Notification): Fires a native OS notification when Claude needs your attention, so you can switch to other work during long autonomous runs instead of watching the terminal.
 
@@ -393,7 +393,7 @@ claude-defaults/
 ├── hooks/
 │   ├── run-hook.sh                 # Dispatch wrapper -- every command hook runs as run-hook.sh <name>
 │   ├── block-rm-rf.sh              # Block rm -rf (active)
-│   ├── block-push-main.py          # Require approval for push to main (active)
+│   ├── block-push-main.sh          # Block push to main (active)
 │   ├── safety-block.py             # shlex-parsed destructive-command blocks (active)
 │   ├── secret-exposure-guard.py    # Deny printing secret values (vendored, active)
 │   ├── secret-gap-guard.py         # Deny/ask on the leaks the vendored guard misses

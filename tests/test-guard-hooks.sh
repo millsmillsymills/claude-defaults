@@ -29,32 +29,6 @@ expect_allow() { # hook cmd label
   [ "$(hook_rc "$1" "$2")" = "0" ] || fail_msg "$3: '$2' was blocked (expected allow)"
 }
 
-hook_decision() { # hook cmd
-  local hook="$1" cmd="$2" out rc decision
-  local runner=(bash "$hook")
-  [ "${hook##*.}" = "py" ] && runner=("$hook")
-  out=$(jq -nc --arg c "$cmd" '{tool_name:"Bash", tool_input:{command:$c}}' |
-    "${runner[@]}" 2>/dev/null)
-  rc=$?
-  if [ -n "$out" ]; then
-    decision=$(printf '%s' "$out" |
-      jq -r '.hookSpecificOutput.permissionDecision // "invalid"' 2>/dev/null)
-  else
-    decision=none
-  fi
-  printf '%s %s\n' "$rc" "${decision:-invalid}"
-}
-
-expect_ask() { # hook cmd label
-  [ "$(hook_decision "$1" "$2")" = "0 ask" ] ||
-    fail_msg "$3: '$2' did not require explicit approval"
-}
-
-expect_no_decision() { # hook cmd label
-  [ "$(hook_decision "$1" "$2")" = "0 none" ] ||
-    fail_msg "$3: '$2' changed the normal permission flow"
-}
-
 # === H2: block-rm-rf.py -- recursive+force in any flag arrangement ===
 RMRF="hooks/block-rm-rf.py"
 expect_block "$RMRF" 'rm -rf /tmp/foo' "rm-rf combined"
@@ -120,30 +94,30 @@ expect_allow "$RMRF" "script -qc 'ls -la' /dev/null" "script -qc benign command"
 
 # === H1: block-push-main.py -- remotes with digits/dots and refspec forms ===
 PUSH="hooks/block-push-main.py"
-expect_ask "$PUSH" 'git push origin main' "push plain"
-expect_ask "$PUSH" 'git push origin master' "push master"
-expect_ask "$PUSH" 'git push origin2 main' "push numbered remote"
-expect_ask "$PUSH" 'git push origin HEAD:main' "push HEAD refspec"
-expect_ask "$PUSH" 'git push origin main:main' "push main:main"
-expect_ask "$PUSH" 'git push origin feature:main' "push feature into main"
+expect_block "$PUSH" 'git push origin main' "push plain"
+expect_block "$PUSH" 'git push origin master' "push master"
+expect_block "$PUSH" 'git push origin2 main' "push numbered remote"
+expect_block "$PUSH" 'git push origin HEAD:main' "push HEAD refspec"
+expect_block "$PUSH" 'git push origin main:main' "push main:main"
+expect_block "$PUSH" 'git push origin feature:main' "push feature into main"
 # Flags between push and remote, fully-qualified refspecs, and force refspecs.
-expect_ask "$PUSH" 'git push -u origin main' "push -u set-upstream"
-expect_ask "$PUSH" 'git push --set-upstream origin main' "push --set-upstream"
-expect_ask "$PUSH" 'git push origin refs/heads/main' "push fully-qualified ref"
-expect_ask "$PUSH" 'git push origin HEAD:refs/heads/main' "push HEAD to qualified ref"
-expect_ask "$PUSH" 'git push origin +main' "push force refspec +main"
-expect_ask "$PUSH" 'git -C /repo push origin main' "push with git -C"
-expect_ask "$PUSH" 'cd x && git push -u origin main' "push -u after &&"
-expect_no_decision "$PUSH" 'git push origin feature' "push feature branch"
-expect_no_decision "$PUSH" 'git push origin main:feature' "push main into feature"
-expect_no_decision "$PUSH" 'git push -u origin feature' "push -u feature branch"
-expect_no_decision "$PUSH" 'git status' "push benign status"
+expect_block "$PUSH" 'git push -u origin main' "push -u set-upstream"
+expect_block "$PUSH" 'git push --set-upstream origin main' "push --set-upstream"
+expect_block "$PUSH" 'git push origin refs/heads/main' "push fully-qualified ref"
+expect_block "$PUSH" 'git push origin HEAD:refs/heads/main' "push HEAD to qualified ref"
+expect_block "$PUSH" 'git push origin +main' "push force refspec +main"
+expect_block "$PUSH" 'git -C /repo push origin main' "push with git -C"
+expect_block "$PUSH" 'cd x && git push -u origin main' "push -u after &&"
+expect_allow "$PUSH" 'git push origin feature' "push feature branch"
+expect_allow "$PUSH" 'git push origin main:feature' "push main into feature"
+expect_allow "$PUSH" 'git push -u origin feature' "push -u feature branch"
+expect_allow "$PUSH" 'git status' "push benign status"
 # Wrapper bypass: a push to main inside bash -c must not slip past the guard.
-expect_ask "$PUSH" "bash -c 'git push origin main'" "push main wrapped in bash -c"
-expect_ask "$PUSH" $'echo x\ngit push origin main' "push main after newline"
-expect_no_decision "$PUSH" $'echo x\ngit push origin feature' "push feature after newline ok"
-expect_ask "$PUSH" "watch -n 5 'git push origin main'" "push main inside quoted watch"
-expect_no_decision "$PUSH" "watch -n 5 'git status'" "quoted watch git status ok"
+expect_block "$PUSH" "bash -c 'git push origin main'" "push main wrapped in bash -c"
+expect_block "$PUSH" $'echo x\ngit push origin main' "push main after newline"
+expect_allow "$PUSH" $'echo x\ngit push origin feature' "push feature after newline ok"
+expect_block "$PUSH" "watch -n 5 'git push origin main'" "push main inside quoted watch"
+expect_allow "$PUSH" "watch -n 5 'git status'" "quoted watch git status ok"
 
 # Substitutions: the body of $(...), backticks, <(...) and >(...) runs as a command.
 expect_block "$RMRF" 'cat <(rm -rf ./build)' "rm-rf in process substitution"
@@ -153,8 +127,8 @@ expect_block "$RMRF" 'echo "$(rm -rf ./build)"' "rm-rf in quoted command substit
 # shellcheck disable=SC2016 # the hook must see the unexpanded substitution
 expect_block "$RMRF" 'echo "`rm -rf ./build`"' "rm-rf in quoted backticks"
 # shellcheck disable=SC2016 # the hook must see the unexpanded substitution
-expect_ask "$PUSH" 'echo "$(git push origin main)"' "push main in quoted command substitution"
-expect_ask "$PUSH" 'cat <(git push origin main)' "push main in process substitution"
+expect_block "$PUSH" 'echo "$(git push origin main)"' "push main in quoted command substitution"
+expect_block "$PUSH" 'cat <(git push origin main)' "push main in process substitution"
 # shellcheck disable=SC2016 # the hook must see the unexpanded substitution
 expect_block "$RMRF" "echo \"\$(echo ')' ; rm -rf ./build)\"" "rm-rf after a quoted ) in a substitution"
 # shellcheck disable=SC2016 # the hook must see the unexpanded substitution
@@ -162,16 +136,16 @@ expect_block "$RMRF" 'echo "$(case x in x) rm -rf ./build;; esac)"' "rm-rf in a 
 # shellcheck disable=SC2016 # the hook must see the unexpanded substitution
 expect_block "$RMRF" 'echo `rm -rf ./build`' "rm-rf in unquoted backticks"
 # shellcheck disable=SC2016 # the hook must see the unexpanded substitution
-expect_ask "$PUSH" "echo \"\$(echo ')' ; git push origin main)\"" "push main after a quoted ) in a substitution"
+expect_block "$PUSH" "echo \"\$(echo ')' ; git push origin main)\"" "push main after a quoted ) in a substitution"
 # A literal heredoc message or PR body that only mentions a command stays allowed.
 expect_allow "$RMRF" $'git commit -m "$(cat <<\'EOF\'\nDocument why rm -rf ./build is blocked.\nEOF\n)"' "rm-rf mentioned in a heredoc commit message"
 expect_allow "$RMRF" $'gh pr create --title t --body "$(cat <<\'EOF\'\nThe hook doesn\'t miss `rm -rf ./build` any more.\nEOF\n)"' "rm-rf code span in a heredoc PR body"
-expect_no_decision "$PUSH" $'gh pr create --title t --body "$(cat <<\'EOF\'\ngit push origin main\nEOF\n)"' "push main line in a heredoc PR body"
+expect_allow "$PUSH" $'gh pr create --title t --body "$(cat <<\'EOF\'\ngit push origin main\nEOF\n)"' "push main line in a heredoc PR body"
 expect_block "$RMRF" $'bash -c "$(cat <<\'EOF\'\nrm -rf ./build\nEOF\n)"' "rm-rf in a heredoc run by bash -c"
 expect_block "$RMRF" $'git commit -m "$(cat <<\'EOF\' | sh\nrm -rf ./build\nEOF\n)"' "rm-rf in a heredoc piped to sh"
 # Only the exact single-command shape is treated as text; anything that runs the body is scanned.
 expect_block "$RMRF" $'git status; eval "$(cat <<\'EOF\'\nrm -rf ./build\nEOF\n)"' "rm-rf in a heredoc passed to eval after git"
-expect_ask "$PUSH" $'git status; eval "$(cat <<\'EOF\'\ngit push origin main\nEOF\n)"' "push main in a heredoc passed to eval after git"
+expect_block "$PUSH" $'git status; eval "$(cat <<\'EOF\'\ngit push origin main\nEOF\n)"' "push main in a heredoc passed to eval after git"
 expect_block "$RMRF" $'git status && bash -c "$(cat <<\'EOF\'\nrm -rf ./build\nEOF\n)"' "rm-rf in a heredoc run by bash -c after git"
 expect_block "$RMRF" $'git status\ncat <<\'EOF\' > >(sh)\nrm -rf ./build\nEOF' "rm-rf in a heredoc redirected to a shell"
 expect_block "$RMRF" $'git status; cat <<\'EOF\' \\\n| sh\nrm -rf ./build\nEOF' "rm-rf in a heredoc piped on a continuation line"
@@ -194,19 +168,19 @@ expect_block "$RMRF" 'echo "a\`b" `rm -rf ./build`' "rm-rf in backticks after an
 # shellcheck disable=SC2016 # the hook must see the unexpanded substitution
 expect_block "$RMRF" 'echo '"'"'`'"'"' "`rm -rf ./build`"' "rm-rf in quoted backticks after a single-quoted backtick"
 # shellcheck disable=SC2016 # the hook must see the unexpanded substitution
-expect_ask "$PUSH" 'echo '"'"'`'"'"' `git push origin main`' "push main in backticks after a single-quoted backtick"
+expect_block "$PUSH" 'echo '"'"'`'"'"' `git push origin main`' "push main in backticks after a single-quoted backtick"
 # shellcheck disable=SC2016 # the hook must see the unexpanded substitution
 expect_block "$RMRF" 'git commit -m '"'"'a `b`'"'"' `rm -rf ./build`' "rm-rf in backticks after a single-quoted code span"
 expect_block "$RMRF" $'git commit -m x #\'\n`rm -rf ./build`\n\'' "rm-rf in backticks after a commented quote"
 # Text that only mentions a command stays allowed in the common commit and PR shapes.
 expect_allow "$RMRF" $'git add -A && git commit -m "$(cat <<\'EOF\'\nrm -rf ./build\nEOF\n)"' "rm-rf line in a heredoc commit after git add"
-expect_no_decision "$PUSH" $'git add -A && git commit -m "$(cat <<\'EOF\'\ngit push origin main\nEOF\n)"' "push main line in a heredoc commit after git add"
+expect_allow "$PUSH" $'git add -A && git commit -m "$(cat <<\'EOF\'\ngit push origin main\nEOF\n)"' "push main line in a heredoc commit after git add"
 expect_allow "$RMRF" $'gh pr create --title "fix(cmdscan): scan" --body "$(cat <<\'EOF\'\nrm -rf ./build\nEOF\n)"' "rm-rf in a heredoc PR body with a parenthesized title"
 expect_allow "$RMRF" $'gh pr create --title \'fix: scan\' --body "$(cat <<\'EOF\'\nrm -rf ./build\nEOF\n)"' "rm-rf in a heredoc PR body with a single-quoted title"
 # shellcheck disable=SC2016 # backticks inside single quotes are literal
 expect_allow "$RMRF" 'git commit -m '"'"'Block `rm -rf ./build` in hooks'"'"'' "rm-rf code span in a single-quoted commit message"
 # shellcheck disable=SC2016 # backticks inside single quotes are literal
-expect_no_decision "$PUSH" 'gh pr create --title t --body '"'"'Never `git push origin main`.'"'"'' "push main code span in a single-quoted PR body"
+expect_allow "$PUSH" 'gh pr create --title t --body '"'"'Never `git push origin main`.'"'"'' "push main code span in a single-quoted PR body"
 expect_block "$RMRF" $'git add "$(rm -rf ./build)" && git commit -m "$(cat <<\'EOF\'\nmsg\nEOF\n)"' "rm-rf in a substitution in git add before a heredoc commit"
 expect_block "$RMRF" $'git add -A; rm -rf ./build && git commit -m "$(cat <<\'EOF\'\nmsg\nEOF\n)"' "rm-rf between git add and a heredoc commit"
 expect_block "$RMRF" $'git add -A && bash -c "$(cat <<\'EOF\'\nrm -rf ./build\nEOF\n)"' "rm-rf in a heredoc run by bash -c after git add"
@@ -431,37 +405,152 @@ bare_repo=$(mktemp -d)
 git -C "$bare_repo" init -q -b main &&
   git -C "$bare_repo" -c user.email=test@example.com -c user.name=test \
     commit -q --allow-empty -m init
-bare_decision() { # branch cmd
-  local out
+bare_rc() { # branch cmd
   git -C "$bare_repo" checkout -q "$1" 2>/dev/null
-  out=$(jq -nc --arg c "$2" '{tool_name:"Bash", tool_input:{command:$c}}' |
-    (cd "$bare_repo" && "$PWD_HOOK/block-push-main.py") 2>/dev/null)
-  if [ -n "$out" ]; then
-    printf '%s' "$out" | jq -r '.hookSpecificOutput.permissionDecision // "invalid"'
-  else
-    echo none
-  fi
+  jq -nc --arg c "$2" '{tool_name:"Bash", tool_input:{command:$c}}' |
+    (cd "$bare_repo" && "$PWD_HOOK/block-push-main.py") >/dev/null 2>&1
+  echo $?
 }
 PWD_HOOK="$(pwd)/hooks"
-[ "$(bare_decision main 'git push')" = "ask" ] ||
-  fail_msg "push: bare 'git push' on main did not require approval"
+[ "$(bare_rc main 'git push')" = "2" ] ||
+  fail_msg "push: bare 'git push' on main was allowed (expected block)"
 git -C "$bare_repo" checkout -q -b feature
-[ "$(bare_decision feature 'git push')" = "none" ] ||
-  fail_msg "push: bare 'git push' on feature changed the normal permission flow"
+[ "$(bare_rc feature 'git push')" = "0" ] ||
+  fail_msg "push: bare 'git push' on feature was blocked (expected allow)"
 rm -rf "$bare_repo"
 
-# A stale allowlist entry must not authorize a protected push. This models the
-# old attack's post-write state without depending on how the file was created.
-stale_home=$(mktemp -d)
-mkdir -p "$stale_home/.claude"
-printf '%s %s\n' "$(pwd)" https://example.com/repo.git \
-  >"$stale_home/.claude/push-main-allowlist"
-stale_out=$(jq -nc --arg c 'git push origin main' \
-  '{tool_name:"Bash", tool_input:{command:$c}}' |
-  HOME="$stale_home" "$PUSH" 2>/dev/null)
-[ "$(printf '%s' "$stale_out" | jq -r '.hookSpecificOutput.permissionDecision')" = "ask" ] ||
-  fail_msg "push: stale allowlist entry bypassed explicit approval"
-rm -rf "$stale_home"
+# === push-main allowlist: ~/.claude/push-main-allowlist pairs a repo root with its push URL ===
+allow_home=$(mktemp -d)
+allowed_repo=$(mktemp -d)
+other_repo=$(mktemp -d)
+allowed_url=https://example.com/allowed.git
+for r in "$allowed_repo" "$other_repo"; do
+  git -C "$r" init -q -b main &&
+    git -C "$r" -c user.email=test@example.com -c user.name=test \
+      commit -q --allow-empty -m init
+done
+git -C "$allowed_repo" remote add origin "$allowed_url"
+git -C "$allowed_repo" remote add elsewhere https://example.com/elsewhere.git
+git -C "$other_repo" remote add origin "$allowed_url"
+mkdir -p "$allow_home/.claude"
+printf '# allowed repos\n  %s  %s  # trailing comment\n' "$allowed_repo" "$allowed_url" \
+  >"$allow_home/.claude/push-main-allowlist"
+allow_out() { # repo cmd [session-cwd]: prints "<rc> <permissionDecision or none>"
+  local out rc
+  out=$(jq -nc --arg c "$2" --arg d "${3:-$1}" \
+    '{tool_name:"Bash", cwd:$d, tool_input:{command:$c}}' |
+    (cd "$1" && HOME="$allow_home" "$PWD_HOOK/block-push-main.py") 2>/dev/null)
+  rc=$?
+  echo "$rc $(jq -r '.hookSpecificOutput.permissionDecision // "none"' <<<"${out:-null}")"
+}
+allow_rc() { # repo cmd [session-cwd]
+  allow_out "$@" | cut -d' ' -f1
+}
+# A listed repo's push to main is never silent: the user must approve it.
+expect_allowlisted() { # cmd label
+  [ "$(allow_out "$allowed_repo" "$1")" = "0 ask" ] ||
+    fail_msg "allowlist: $2 did not ask for approval"
+}
+expect_not_allowlisted() { # cmd label
+  [ "$(allow_rc "$allowed_repo" "$1")" = "2" ] || fail_msg "allowlist: $2 was allowed"
+}
+expect_read_allowed() { # cmd label
+  [ "$(allow_out "$allowed_repo" "$1")" = "0 none" ] || fail_msg "allowlist: $2 was not allowed"
+}
+expect_allowlisted "git push origin main" "push to main from a listed repo"
+expect_allowlisted "git push -u origin main" "push -u to main from a listed repo"
+expect_allowlisted "git push origin HEAD:main" "HEAD:main refspec from a listed repo"
+[ "$(allow_out "$allowed_repo" "git push origin feature")" = "0 none" ] ||
+  fail_msg "allowlist: feature push from a listed repo did not pass silently"
+[ "$(allow_rc "$other_repo" "git push origin main")" = "2" ] ||
+  fail_msg "allowlist: push to main from an unlisted repo was allowed"
+[ "$(allow_rc "$allowed_repo" "git push origin main" "$other_repo")" = "2" ] ||
+  fail_msg "allowlist: session cwd in an unlisted repo was allowed"
+[ "$(
+  jq -nc --arg c "git push origin main" '{tool_name:"Bash", tool_input:{command:$c}}' |
+    (cd "$allowed_repo" && HOME="$allow_home" "$PWD_HOOK/block-push-main.py") >/dev/null 2>&1
+  echo $?
+)" = "2" ] ||
+  fail_msg "allowlist: envelope without cwd was allowed"
+# Destination: only the listed push URL counts, whatever the remote is called.
+expect_not_allowlisted "git push" "bare push (remote comes from config)"
+expect_not_allowlisted "git push elsewhere main" "push to a remote with a different URL"
+expect_not_allowlisted "git push $other_repo main" "push to a path remote"
+expect_not_allowlisted "git push https://example.com/x.git main" "push to a URL remote"
+git -C "$allowed_repo" config remote.origin.pushurl https://example.com/elsewhere.git
+expect_not_allowlisted "git push origin main" "push after pushurl points elsewhere"
+git -C "$allowed_repo" config --unset remote.origin.pushurl
+[ "$(GIT_CONFIG_PARAMETERS="'remote.origin.pushurl=x'" allow_rc "$allowed_repo" "git push origin main")" = "2" ] ||
+  fail_msg "allowlist: GIT_CONFIG_PARAMETERS in the environment was allowed"
+# Shape: anything that could run a second command or add a flag.
+expect_not_allowlisted "git push origin main; git -C $other_repo push origin main" "a second push after the plain one"
+[ "$(GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.sshCommand GIT_CONFIG_VALUE_0=true \
+  allow_rc "$allowed_repo" "git push origin main")" = "2" ] ||
+  fail_msg "allowlist: GIT_CONFIG_COUNT in the environment was allowed"
+expect_not_allowlisted "git push origin main \"\$(true)\"" "quoted command substitution argument"
+expect_not_allowlisted "git push origin main \"\`true\`\"" "quoted backtick argument"
+expect_not_allowlisted "git push origin main <(true)" "process substitution argument"
+expect_not_allowlisted "git push origin main {,--force}" "brace expansion argument"
+expect_not_allowlisted "git push origin +main" "force refspec"
+expect_not_allowlisted "git push --force origin main" "--force flag"
+expect_not_allowlisted "git push --repo=origin main" "--repo flag"
+expect_not_allowlisted "git push --all origin" "--all flag"
+expect_not_allowlisted "git -C $other_repo push origin main" "git -C redirect"
+expect_not_allowlisted "git --git-dir=$other_repo/.git push origin main" "--git-dir redirect"
+expect_not_allowlisted "git --git-dir $other_repo/.git push origin main" "split --git-dir redirect"
+expect_not_allowlisted "git -c core.worktree=$other_repo push origin main" "git -c option"
+expect_not_allowlisted "GIT_DIR=$other_repo/.git git push origin main" "GIT_DIR prefix"
+expect_not_allowlisted "env GIT_DIR=$other_repo/.git git push origin main" "env GIT_DIR prefix"
+expect_not_allowlisted "env -C $other_repo git push origin main" "env -C launcher"
+expect_not_allowlisted "cd $other_repo && git push origin main" "cd before the push"
+expect_not_allowlisted "(pushd $other_repo; git push origin main)" "pushd before the push"
+expect_not_allowlisted "bash -c 'cd $other_repo && git push origin main'" "cd inside bash -c"
+# Deleting main is never exempt, in any spelling.
+expect_not_allowlisted "git push origin :main" "delete refspec :main"
+expect_not_allowlisted "git push origin :refs/heads/main" "delete refspec :refs/heads/main"
+expect_not_allowlisted "git push --delete origin main" "--delete flag"
+expect_not_allowlisted "git push -d origin main" "-d flag"
+expect_not_allowlisted "git push origin --delete main" "--delete flag after the remote"
+# Config or environment that takes over the transport disables the exemption.
+for key in core.sshCommand remote.origin.vcs remote.origin.receivepack \
+  url.https://example.com/.pushInsteadOf http.proxy http.https://example.com/.proxy \
+  core.hooksPath; do
+  git -C "$allowed_repo" config "$key" x
+  expect_not_allowlisted "git push origin main" "push with $key set in repo config"
+  git -C "$allowed_repo" config --unset "$key"
+done
+for var in GIT_SSH GIT_SSH_COMMAND GIT_PROXY_COMMAND; do
+  export "$var=x"
+  [ "$(allow_rc "$allowed_repo" "git push origin main")" = "2" ] ||
+    fail_msg "allowlist: $var in the environment was allowed"
+  unset "$var"
+done
+expect_allowlisted "git push origin main" "plain push after config cleanup"
+# The agent cannot write the allowlist through Bash; reading it stays allowed.
+expect_allowlist_write_blocked() { # cmd
+  [ "$(allow_rc "$allowed_repo" "$1")" = "2" ] ||
+    fail_msg "allowlist: write via '$1' was allowed"
+}
+expect_allowlist_write_blocked "echo x >> ~/.claude/push-main-allowlist"
+expect_allowlist_write_blocked "echo x | tee -a ~/.claude/push-main-allowlist"
+expect_allowlist_write_blocked "cp /tmp/x ~/.claude/push-main-allowlist"
+expect_allowlist_write_blocked "sed -i '' s/a/b/ ~/.claude/push-main-allowlist"
+expect_allowlist_write_blocked "bash -c 'echo x >~/.claude/push-main-allowlist'"
+expect_allowlist_write_blocked "cat /tmp/x > ~/.claude/push-main-allow\"\"list"
+expect_read_allowed "cat ~/.claude/push-main-allowlist" "reading the allowlist with cat"
+expect_read_allowed "grep repo ~/.claude/push-main-allowlist" "reading the allowlist with grep"
+# The allowlist file itself: absent, or a relative entry, exempts nothing.
+empty_home=$(mktemp -d)
+[ "$(
+  jq -nc --arg c "git push origin main" --arg d "$allowed_repo" \
+    '{tool_name:"Bash", cwd:$d, tool_input:{command:$c}}' |
+    (cd "$allowed_repo" && HOME="$empty_home" "$PWD_HOOK/block-push-main.py") >/dev/null 2>&1
+  echo $?
+)" = "2" ] ||
+  fail_msg "allowlist: missing allowlist file did not block"
+printf '. %s\n' "$allowed_url" >"$allow_home/.claude/push-main-allowlist"
+expect_not_allowlisted "git push origin main" "relative allowlist entry"
+rm -rf "$allow_home" "$allowed_repo" "$other_repo" "$empty_home"
 
 # === #132: residual fail-open / under-block gaps in the shared tokenizer ===
 # Item 1: nesting past _MAX_DEPTH (5) must fail closed, not silently allow. A
@@ -518,11 +607,11 @@ expect_block "$SAFETY" '{ mkfs.ext4 /dev/sda; }' "safety brace-group mkfs"
 
 # Item 5: git push evasions -- --repo supplies the remote (so main is a
 # refspec), and --all/--mirror push every branch including main.
-expect_ask "$PUSH" 'git push --repo=origin main' "push --repo= main"
-expect_ask "$PUSH" 'git push --repo origin main' "push --repo separate main"
-expect_ask "$PUSH" 'git push --all origin' "push --all"
-expect_ask "$PUSH" 'git push --mirror origin' "push --mirror"
-expect_no_decision "$PUSH" 'git push --repo=origin feature' "push --repo= feature ok"
+expect_block "$PUSH" 'git push --repo=origin main' "push --repo= main"
+expect_block "$PUSH" 'git push --repo origin main' "push --repo separate main"
+expect_block "$PUSH" 'git push --all origin' "push --all"
+expect_block "$PUSH" 'git push --mirror origin' "push --mirror"
+expect_allow "$PUSH" 'git push --repo=origin feature' "push --repo= feature ok"
 
 # Item 6: an unbalanced-quote payload inside bash -c must still be re-scanned by
 # the fallback, not flat-split and missed.

@@ -39,6 +39,7 @@
       "Edit(~/.pypirc)",
       "Edit(~/.gem/credentials)",
       "Edit(~/.config/gcloud/**)",
+      "Edit(~/.claude/push-main-allowlist)",
       "Edit(~/.netrc)",
       "Edit(~/.config/anthropic/**)",
       "Edit(~/.cargo/credentials.toml)",
