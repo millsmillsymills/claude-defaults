@@ -27,17 +27,21 @@ grep -qx 'outside sentinel' "$scratch/outside/hook-errors.log"
 mkdir "$scratch/review-hooks"
 cp hooks/run-hook.sh "$scratch/review-hooks/wrap.sh"
 cp -R hooks/lib "$scratch/review-hooks/lib"
-bash "$scratch/review-hooks/wrap.sh" safety-block.py >"$scratch/out" 2>"$scratch/error"
-grep -q 'SECURITY hook' "$scratch/error"
+# A missing security hook now fails closed (exit 2) on PreToolUse; the
+# diagnostic rules are unchanged.
+rc=0
+bash "$scratch/review-hooks/wrap.sh" safety-block.py </dev/null >"$scratch/out" 2>"$scratch/error" || rc=$?
+test "$rc" -eq 2
+grep -q "security hook 'safety-block.py' is missing" "$scratch/error"
 grep -qx 'outside sentinel' "$scratch/outside/hook-errors.log"
 rm "$HOME/.claude/logs"
 bash scripts/install.sh logs-dir >/dev/null
 ln -s "$scratch/outside/hook-errors.log" "$HOME/.claude/logs/hook-errors.log"
-bash "$scratch/review-hooks/wrap.sh" safety-block.py >"$scratch/out" 2>"$scratch/error"
+bash "$scratch/review-hooks/wrap.sh" safety-block.py </dev/null >"$scratch/out" 2>"$scratch/error" || true
 test -L "$HOME/.claude/logs/hook-errors.log"
 grep -qx 'outside sentinel' "$scratch/outside/hook-errors.log"
 rm "$HOME/.claude/logs/hook-errors.log"
-bash "$scratch/review-hooks/wrap.sh" safety-block.py >"$scratch/out" 2>"$scratch/error"
+bash "$scratch/review-hooks/wrap.sh" safety-block.py </dev/null >"$scratch/out" 2>"$scratch/error" || true
 grep -q 'safety-block.py not-found' "$HOME/.claude/logs/hook-errors.log"
 
 # A crashing guard must keep its blocking verdict while never including the
