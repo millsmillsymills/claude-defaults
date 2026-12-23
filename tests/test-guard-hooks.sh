@@ -22,6 +22,11 @@ hook_rc() {
   echo $?
 }
 
+hook_stderr() { # hook cmd
+  jq -nc --arg c "$2" '{tool_name:"Bash", tool_input:{command:$c}}' |
+    { "$1" >/dev/null; } 2>&1
+}
+
 expect_block() { # hook cmd label
   [ "$(hook_rc "$1" "$2")" = "2" ] || fail_msg "$3: '$2' was allowed (expected block)"
 }
@@ -36,6 +41,15 @@ expect_block "$RMRF" 'rm -fr /tmp/foo' "rm-rf reversed flags"
 expect_block "$RMRF" 'rm -r -f /tmp/foo' "rm-rf split flags"
 expect_block "$RMRF" 'rm --recursive --force /tmp/foo' "rm-rf long options"
 expect_block "$RMRF" 'rm -Rf /tmp/foo' "rm-rf capital R"
+rmrf_message=$(hook_stderr "$RMRF" 'rm -rf /tmp/foo')
+[[ "$rmrf_message" == *'for recoverable deletion.'* ]] ||
+  fail_msg "rm-rf rejection does not recommend recoverable deletion"
+[[ "$rmrf_message" == *'stop and ask the user to choose a safe alternative.'* ]] ||
+  fail_msg "rm-rf rejection does not stop when trash is unavailable"
+[[ "$rmrf_message" != *'otherwise'* ]] ||
+  fail_msg "rm-rf rejection recommends unguarded rm -r"
+[[ "$rmrf_message" != *'find <path> -delete'* ]] ||
+  fail_msg "rm-rf rejection recommends unguarded find -delete"
 expect_allow "$RMRF" 'ls -la' "rm-rf benign ls"
 expect_allow "$RMRF" 'rm file.txt' "rm-rf no flags"
 expect_allow "$RMRF" 'rm -f file.txt' "rm-rf force only"
@@ -391,6 +405,13 @@ expect_block "$SAFETY" 'echo ok&&mkfs.ext4 /dev/sda' "safety unspaced && mkfs"
 expect_block "$SAFETY" "bash -c 'rm -rf /*'" "safety bash -c rm-rf root glob"
 expect_block "$SAFETY" 'rm -rf /etc' "safety rm-rf /etc"
 expect_block "$SAFETY" 'rm -rf /usr/*' "safety rm-rf /usr glob"
+safety_message=$(hook_stderr "$SAFETY" 'rm -rf /home')
+[[ "$safety_message" == *'do not retry with another recursive deletion command.'* ]] ||
+  fail_msg "safety rejection does not reject recursive deletion substitutes"
+[[ "$safety_message" == *'ask the user to review the target.'* ]] ||
+  fail_msg "safety rejection does not require protected-target review"
+[[ "$safety_message" != *'delete a specific path'* ]] ||
+  fail_msg "safety rejection invites deletion of a protected path"
 # chmod recursive/mode normalization.
 expect_block "$SAFETY" 'chmod -R 0777 ~' "safety chmod -R 0777 octal"
 expect_block "$SAFETY" 'chmod --recursive 777 ~' "safety chmod --recursive long"
