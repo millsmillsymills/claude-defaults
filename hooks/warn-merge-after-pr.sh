@@ -27,8 +27,8 @@ find "$state_dir" -name 'pr-created-*' -type f -mtime +7 -delete 2>/dev/null || 
 # `gh pr create` inside a quoted literal does not trigger.
 scrubbed=$(printf '%s' "$cmd" | sed -E 's/"[^"]*"//g' | sed -E "s/'[^']*'//g")
 
-is_pr_create() { printf '%s' "$scrubbed" | grep -Eq '(^|[^[:alnum:]])gh([[:space:]]+[^;&|]*)?[[:space:]]pr[[:space:]]+create([[:space:]]|$)'; }
-is_pr_merge() { printf '%s' "$scrubbed" | grep -Eq '(^|[^[:alnum:]])gh([[:space:]]+[^;&|]*)?[[:space:]]pr[[:space:]]+merge([[:space:]]|$)'; }
+is_pr_create() { grep -Eq '(^|[^[:alnum:]])gh([[:space:]]+[^;&|]*)?[[:space:]]pr[[:space:]]+create([[:space:]]|$)' <<<"$scrubbed"; }
+is_pr_merge() { grep -Eq '(^|[^[:alnum:]])gh([[:space:]]+[^;&|]*)?[[:space:]]pr[[:space:]]+merge([[:space:]]|$)' <<<"$scrubbed"; }
 
 marker="${state_dir}/pr-created-${sid}"
 if is_pr_create; then

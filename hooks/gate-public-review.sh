@@ -36,7 +36,7 @@ sid=$(printf '%s' "$input" | jq -r '.session_id // ""')
 sid="${sid//[^A-Za-z0-9_-]/_}"
 
 # Fast bail: nothing to do unless gh is invoked (gh or gh.exe).
-printf '%s' "$cmd" | grep -Eq '(^|[^[:alnum:]])gh(\.exe)?([[:space:]]|$)' || exit 0
+grep -Eq '(^|[^[:alnum:]])gh(\.exe)?([[:space:]]|$)' <<<"$cmd" || exit 0
 
 # Strip quoted strings before matching subcommands (mirrors warn-merge-after-pr.sh)
 # so a `gh issue create` inside a quoted literal does not trip the gate.
@@ -48,19 +48,19 @@ gh_sub_re='(^|[^[:alnum:]])gh(\.exe)?([[:space:]]+[^;&|]*)?[[:space:]]'
 # resolved, so an aliased write slips through. Resolving aliases means shelling out
 # to `gh alias list`, which the gate deliberately avoids on the hot path.
 is_write() {
-  printf '%s' "$scrubbed" | grep -Eq "${gh_sub_re}issue[[:space:]]+(create|edit|comment|close|reopen|delete|lock|unlock|pin|unpin|transfer|develop)([[:space:]]|$)" && return 0
-  printf '%s' "$scrubbed" | grep -Eq "${gh_sub_re}pr[[:space:]]+(create|edit|comment|close|reopen|merge|ready|review)([[:space:]]|$)" && return 0
-  printf '%s' "$scrubbed" | grep -Eq "${gh_sub_re}api([[:space:]]|$)" || return 1
+  grep -Eq "${gh_sub_re}issue[[:space:]]+(create|edit|comment|close|reopen|delete|lock|unlock|pin|unpin|transfer|develop)([[:space:]]|$)" <<<"$scrubbed" && return 0
+  grep -Eq "${gh_sub_re}pr[[:space:]]+(create|edit|comment|close|reopen|merge|ready|review)([[:space:]]|$)" <<<"$scrubbed" && return 0
+  grep -Eq "${gh_sub_re}api([[:space:]]|$)" <<<"$scrubbed" || return 1
   # graphql mutations create/comment/close without a path or method we'd otherwise
   # match. The payload lives inside quotes (stripped from $scrubbed), so match the
   # mutation keyword against the original $cmd.
-  printf '%s' "$scrubbed" | grep -Eq "${gh_sub_re}api[[:space:]]+graphql([[:space:]]|$)" &&
-    printf '%s' "$cmd" | grep -Eqi 'mutation' && return 0
+  grep -Eq "${gh_sub_re}api[[:space:]]+graphql([[:space:]]|$)" <<<"$scrubbed" &&
+    grep -Eqi 'mutation' <<<"$cmd" && return 0
   # gh api writes to issues/pulls: an explicit mutating method (-XPOST or -X POST),
   # or an implied POST/PATCH via a field flag (-f/-F/--field/--input/--raw-field).
-  printf '%s' "$scrubbed" | grep -Eq '/(issues|pulls)' || return 1
-  printf '%s' "$scrubbed" | grep -Eq -- '(-X[[:space:]]*|--method[[:space:]=]+)(POST|PATCH|PUT|DELETE)' && return 0
-  printf '%s' "$scrubbed" | grep -Eq -- '(^|[[:space:]])(-f|-F|--field|--input|--raw-field)([[:space:]=]|$)' && return 0
+  grep -Eq '/(issues|pulls)' <<<"$scrubbed" || return 1
+  grep -Eq -- '(-X[[:space:]]*|--method[[:space:]=]+)(POST|PATCH|PUT|DELETE)' <<<"$scrubbed" && return 0
+  grep -Eq -- '(^|[[:space:]])(-f|-F|--field|--input|--raw-field)([[:space:]=]|$)' <<<"$scrubbed" && return 0
   return 1
 }
 is_write || exit 0
