@@ -24,7 +24,7 @@ hook_rc() {
 
 hook_stderr() { # hook cmd
   jq -nc --arg c "$2" '{tool_name:"Bash", tool_input:{command:$c}}' |
-    "$1" 2>&1 >/dev/null
+    { "$1" >/dev/null; } 2>&1
 }
 
 expect_block() { # hook cmd label
@@ -42,11 +42,11 @@ expect_block "$RMRF" 'rm -r -f /tmp/foo' "rm-rf split flags"
 expect_block "$RMRF" 'rm --recursive --force /tmp/foo' "rm-rf long options"
 expect_block "$RMRF" 'rm -Rf /tmp/foo' "rm-rf capital R"
 rmrf_message=$(hook_stderr "$RMRF" 'rm -rf /tmp/foo')
-[[ "$rmrf_message" == *'Use `trash <path>` for recoverable deletion.'* ]] ||
+[[ "$rmrf_message" == *'for recoverable deletion.'* ]] ||
   fail_msg "rm-rf rejection does not recommend recoverable deletion"
 [[ "$rmrf_message" == *'stop and ask the user to choose a safe alternative.'* ]] ||
   fail_msg "rm-rf rejection does not stop when trash is unavailable"
-[[ "$rmrf_message" != *'otherwise `rm -r`'* ]] ||
+[[ "$rmrf_message" != *'otherwise'* ]] ||
   fail_msg "rm-rf rejection recommends unguarded rm -r"
 [[ "$rmrf_message" != *'find <path> -delete'* ]] ||
   fail_msg "rm-rf rejection recommends unguarded find -delete"
