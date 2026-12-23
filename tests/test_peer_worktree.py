@@ -441,6 +441,17 @@ fi
                 self.refused(name=name)
                 self.assertFalse(self.root.exists())
                 self.assertEqual(list(self.home.iterdir()), [])
+        longest = "x" * 64
+        subprocess.run(
+            [sys.executable, "-B", LAUNCHER, longest, sys.executable, "-c", ""],
+            cwd=self.repo,
+            env=self.env,
+            check=True,
+            timeout=10,
+        )
+        (peer,) = (p for p in self.root.iterdir() if not p.name.endswith(".output"))
+        self.assertIsNotNone(re.fullmatch(longest + r"-[0-9a-f]{12}", peer.name))
+        self.assertIn(peer, self.registered())
 
     def test_repository_environment(self):
         for key, value in (
@@ -450,8 +461,10 @@ fi
         ):
             with self.subTest(key=key):
                 self.env[key] = str(value)
-                self.assertIn("unset repository-specific", self.refused())
-                del self.env[key]
+                try:
+                    self.assertIn("unset repository-specific", self.refused())
+                finally:
+                    del self.env[key]
                 self.assertFalse(self.root.exists())
 
     def test_separate_git_dir(self):
@@ -461,8 +474,10 @@ fi
         (start / ".gitignore").write_text("/.worktrees/\n")
         self.git("add", ".gitignore", cwd=start)
         self.git("commit", "-qm", "Initial commit", cwd=start)
-        # Git lists the separate store as the first registration, so no checkout qualifies.
-        self.refused(cwd=start)
+        # Git lists the store as the primary, so the launcher fails looking for store.git/.git
+        # instead of reporting "cannot identify the primary checkout".
+        error = self.refused(cwd=start)
+        self.assertIn(f"No such file or directory: '{store / '.git'}'", error)
         self.assertFalse((start / ".worktrees").exists())
         self.assertFalse((store / ".worktrees").exists())
         self.assertEqual(self.git("status", "--porcelain", cwd=start), "")
