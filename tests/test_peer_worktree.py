@@ -475,7 +475,7 @@ fi
         self.git("add", ".gitignore", cwd=start)
         self.git("commit", "-qm", "Initial commit", cwd=start)
         # Git lists the store as the primary, so the launcher fails looking for store.git/.git
-        # instead of reporting "cannot identify the primary checkout".
+        # instead of reporting "cannot identify the primary checkout" (#232).
         error = self.refused(cwd=start)
         self.assertIn(f"No such file or directory: '{store / '.git'}'", error)
         self.assertFalse((start / ".worktrees").exists())
@@ -679,7 +679,10 @@ fi
 """)
         for collision in ("directory", "link"):
             with self.subTest(collision=collision):
-                self.env["COLLISION"] = collision
+                # A fresh HOME keeps one case from failing on state the other left.
+                self.home = self.base / f"home {collision}"
+                self.home.mkdir(mode=0o700)
+                self.env.update(HOME=str(self.home), COLLISION=collision)
                 self.refused()
                 self.assertEqual(list(self.home.iterdir()), [])
         outputs = sorted(self.root.glob("*.output"))
