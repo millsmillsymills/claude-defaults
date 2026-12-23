@@ -6,9 +6,13 @@ set -uo pipefail
 # (install.sh only iterates files that currently exist, so a stale link to a
 # vanished source is never revisited).
 #
+# It also reports Codex hook commands that point at missing scripts (never
+# changing ~/.codex).
+#
 # --quick (used by the SessionStart hook) does symlink/dir repair only and
-# skips the settings.json re-merge, so startup stays cheap and never rewrites
-# settings.json behind the user's back. Idempotent and safe to run repeatedly.
+# skips the settings.json re-merge and the Codex check, so startup stays cheap
+# and never rewrites settings.json behind the user's back. Idempotent and safe
+# to run repeatedly.
 
 REPO_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 CLAUDE_DIR="${HOME}/.claude"
@@ -107,9 +111,28 @@ if [ "$QUICK" != "1" ]; then
   bash "${REPO_DIR}/scripts/install.sh" "${settings_argv[@]}" || rc=1
 fi
 
+# Codex reads its own hooks (hooks.json and config.toml's [hooks]). One copied
+# from this install (for example by Codex's import from Claude Code) can point
+# at scripts that were never installed there; Codex then reports "hook exited
+# with code 127" on every tool call and lets the call through. Report-only:
+# doctor never writes ~/.codex. Skipped in --quick, which runs at Claude's startup.
+codex_rc=0
+if [ "$QUICK" != "1" ]; then
+  echo "--- Codex hooks ---"
+  if command -v python3 >/dev/null 2>&1; then
+    python3 "${REPO_DIR}/scripts/check-codex-hooks.py" || codex_rc=1
+  else
+    log "python3 not found; Codex hooks not checked"
+  fi
+fi
+
 echo ""
 if [ "$rc" != "0" ]; then
   echo "doctor: install.sh reported errors -- see output above." >&2
   exit "$rc"
+fi
+if [ "$codex_rc" != "0" ]; then
+  echo "doctor: Codex hooks point at scripts that do not run -- see output above." >&2
+  exit 1
 fi
 echo "doctor complete. Run scripts/validate.sh to verify."

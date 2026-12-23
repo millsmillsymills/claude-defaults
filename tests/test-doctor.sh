@@ -28,7 +28,7 @@ bash "$REPO_DIR/scripts/install.sh" >/dev/null || fail_msg "install.sh exited no
 cp "$TEST_HOME/.claude/settings.json" "$TEST_HOME/before.json"
 backups_before=$(backup_count)
 out=$(bash "$REPO_DIR/scripts/doctor.sh" 2>&1) || fail_msg "#96: doctor.sh exited non-zero"
-echo "$out" | grep -q "already up to date" || fail_msg "#96: doctor settings re-merge did not report a no-op skip"
+<<<"$out" grep -q "already up to date" || fail_msg "#96: doctor settings re-merge did not report a no-op skip"
 cmp -s "$TEST_HOME/before.json" "$TEST_HOME/.claude/settings.json" || fail_msg "#96: doctor rewrote settings.json on an unchanged install"
 [ "$(backup_count)" = "$backups_before" ] || fail_msg "#96: doctor created a backup on an unchanged install"
 
