@@ -6,6 +6,7 @@ from contextlib import closing, contextmanager, suppress
 import json
 import os
 from pathlib import Path
+import re
 import select
 import shutil
 import signal
@@ -204,14 +205,36 @@ class PeerTest(unittest.TestCase):
             self.fail(diagnostic)
         self.assertNotIn("fatal:", diagnostic)
 
+    def registered(self):
+        listing = self.git("worktree", "list", "--porcelain", "-z")
+        return [
+            Path(row.split("\0")[0].removeprefix("worktree "))
+            for row in listing.split("\0\0")
+            if row
+        ]
+
     def check_pair(self, start):
         rev = self.git("rev-parse", "HEAD", cwd=start)
+        existing = self.registered()
         # Listing while either peer is registering can hit an empty commondir.
         with self.workers(start, 2) as peers:
             listing = self.git("worktree", "list", "--porcelain", "-z").split("\0")
+            # Both sessions requested the same label and are still running.
+            self.assertEqual(
+                sorted(self.registered()), sorted(existing + [p[0] for p in peers])
+            )
+            self.assertEqual(self.snapshot(), self.before)
+            admin = {
+                Path(self.git("rev-parse", "--absolute-git-dir", cwd=p[0]))
+                for p in peers
+            }
+            self.assertEqual(len(admin), 2)
+            self.assertEqual({a.parent for a in admin}, {self.repo / ".git/worktrees"})
             for peer, reports, scratch, output in peers:
                 self.assertEqual(peer.resolve(), peer)
                 self.assertEqual(peer.parent, self.root)
+                self.assertIsNotNone(re.fullmatch(r"review-[0-9a-f]{12}", peer.name))
+                self.git("check-ignore", "-q", str(peer))
                 self.assertEqual(self.git("rev-parse", "HEAD", cwd=peer), rev)
                 self.assertEqual(
                     self.git("branch", "--show-current", cwd=peer), peer.name
@@ -219,7 +242,7 @@ class PeerTest(unittest.TestCase):
                 self.assertEqual(self.git("status", "--porcelain", cwd=peer), "")
                 self.assertEqual(listing.count(f"worktree {peer}"), 1)
                 self.assertEqual(reports, self.home / ".claude/artifacts" / peer.name)
-                self.assertEqual(scratch.parent, self.base)
+                self.assertEqual(scratch.parent, Path(self.env["TMPDIR"]))
                 for private in (scratch, reports):
                     self.assertEqual(private.stat().st_mode & 0o777, 0o700)
                 self.assertEqual(output, peer.with_suffix(".output"))
@@ -333,6 +356,40 @@ fi
         self.check_pair(self.repo)
         self.assertEqual(self.git("branch", "--show-current"), "")
 
+    def test_from_primary_subdirectory(self):
+        nested = self.repo / "nested dir"
+        nested.mkdir()
+        (nested / "notes.txt").write_text("tracked")
+        self.git("add", "nested dir")
+        self.git("commit", "-qm", "Add nested directory")
+        self.before = self.snapshot()
+        self.check_pair(nested)
+
+    def test_from_symlinked_alias(self):
+        alias = self.base / "alias checkout"
+        alias.symlink_to(self.repo)
+        self.env["PWD"] = str(alias)
+        self.check_pair(alias)
+
+    def test_from_detached_checkout_outside_primary(self):
+        start = self.base / "outside checkout"
+        self.git("worktree", "add", "-q", "--detach", str(start))
+        self.git("commit", "--allow-empty", "-qm", "Outside change", cwd=start)
+        revision = self.git("rev-parse", "HEAD", cwd=start)
+        self.assertNotEqual(revision, self.before[2])
+        self.check_pair(start)
+        self.assertEqual(self.git("rev-parse", "HEAD", cwd=start), revision)
+        self.assertEqual(self.git("branch", "--show-current", cwd=start), "")
+        self.assertFalse((start / ".worktrees").exists())
+
+    def test_spaces_in_private_paths(self):
+        self.home = self.base / "home dir"
+        self.home.mkdir(mode=0o700)
+        scratch = self.base / "scratch dir"
+        scratch.mkdir(mode=0o700)
+        self.env.update(HOME=str(self.home), TMPDIR=str(scratch))
+        self.check_pair(self.repo)
+
     def refused(self, *, cwd=None, name="review"):
         sentinel = self.base / "edited"
         result = subprocess.run(
@@ -365,8 +422,50 @@ fi
         self.assertFalse((start / ".worktrees").exists())
 
     def test_bad_name(self):
-        self.refused(name="../escape")
-        self.assertFalse(self.root.exists())
+        names = [
+            "../escape",
+            "",
+            ".",
+            "..",
+            ".hidden",
+            "-option",
+            "two words",
+            "a/b",
+            "tab\there",
+            "line\n",
+            "$HOME",
+            "x" * 65,
+        ]
+        for name in names:
+            with self.subTest(name=name):
+                self.refused(name=name)
+                self.assertFalse(self.root.exists())
+                self.assertEqual(list(self.home.iterdir()), [])
+
+    def test_repository_environment(self):
+        for key, value in (
+            ("GIT_DIR", self.repo / ".git"),
+            ("GIT_WORK_TREE", self.repo),
+            ("GIT_COMMON_DIR", self.repo / ".git"),
+        ):
+            with self.subTest(key=key):
+                self.env[key] = str(value)
+                self.assertIn("unset repository-specific", self.refused())
+                del self.env[key]
+                self.assertFalse(self.root.exists())
+
+    def test_separate_git_dir(self):
+        start = self.base / "separate checkout"
+        store = self.base / "store.git"
+        self.git("init", "-q", "--separate-git-dir", str(store), str(start))
+        (start / ".gitignore").write_text("/.worktrees/\n")
+        self.git("add", ".gitignore", cwd=start)
+        self.git("commit", "-qm", "Initial commit", cwd=start)
+        # Git lists the separate store as the first registration, so no checkout qualifies.
+        self.refused(cwd=start)
+        self.assertFalse((start / ".worktrees").exists())
+        self.assertFalse((store / ".worktrees").exists())
+        self.assertEqual(self.git("status", "--porcelain", cwd=start), "")
 
     def test_destinations_inside_checkout(self):
         linked = self.base / "linked"
@@ -552,6 +651,27 @@ fi
         self.assertEqual(
             self.git("worktree", "list", "--porcelain").count("worktree "), 1
         )
+
+    def test_output_collision(self):
+        self.intercept_git("""
+if [[ $1 == read-tree ]]; then
+  if [[ $COLLISION == link ]]; then
+    ln -s "$HOME" "$PWD.output"
+  else
+    mkdir "$PWD.output"
+  fi
+fi
+""")
+        for collision in ("directory", "link"):
+            with self.subTest(collision=collision):
+                self.env["COLLISION"] = collision
+                self.refused()
+                self.assertEqual(list(self.home.iterdir()), [])
+        outputs = sorted(self.root.glob("*.output"))
+        self.assertEqual([p.is_symlink() for p in outputs].count(True), 1)
+        for output in outputs:
+            if not output.is_symlink():
+                self.assertEqual(list(output.iterdir()), [])
 
     def test_duplicate_primary(self):
         self.intercept_git("""
