@@ -10,12 +10,13 @@
 # mutating method against an /issues or /pulls path. Read-only gh (list/view/
 # status/diff/checks) is never gated.
 #
-# Visibility: the repo is resolved from an explicit --repo/-R flag, else from the
-# cwd remote, and `gh repo view --json nameWithOwner,visibility` is consulted once
-# per repo identity per session (cached on nameWithOwner). PRIVATE/INTERNAL repos
-# are exempt. If visibility cannot be
-# confirmed the write is gated (fail closed) -- the write itself needs the same
-# network, so an offline session was going to fail regardless.
+# Visibility: each write's repos come from its --repo/-R flags and gh api
+# repos/<owner>/<repo> paths, else the cwd remote, and `gh repo view --json
+# nameWithOwner,visibility` is consulted once per repo identity per session
+# (cached on nameWithOwner). The write is exempt only when every one of those
+# repos is PRIVATE/INTERNAL. If visibility cannot be confirmed the write is gated
+# (fail closed) -- the write itself needs the same network, so an offline session
+# was going to fail regardless.
 set -uo pipefail
 
 # A security gate must fail closed: without jq it cannot parse the command and so
@@ -35,92 +36,76 @@ sid=$(printf '%s' "$input" | jq -r '.session_id // ""')
 # (mirrors _sanitize in hooks/lib/log_tool_call.py and the other marker writers).
 sid="${sid//[^A-Za-z0-9_-]/_}"
 
-# Cheap first bail: any spelling of gh has a g before an h.
-case "$cmd" in *g*h*) ;; *) exit 0 ;; esac
+# Cheap first bail: any spelling of gh has a g before an h, unless it is built
+# from $'...' escapes.
+case "$cmd" in *g*h* | *\$\'*) ;; *) exit 0 ;; esac
 
-# Rewrite the command the way the shell reads it, so the patterns below see what
-# runs: backslash-newline continuations are joined and backslash escapes resolved
-# (`g\h` runs as `gh`), a quoted word with no whitespace is unwrapped (`"pr"` runs
-# as `pr`, `$'pr'` too), and every other quoted string is dropped, so a
-# `gh issue create` inside a quoted literal does not trip the gate. Quotes are
-# tracked across lines. A quoted word longer than any subcommand or repo name is
-# dropped rather than buffered. The C locale keeps substr byte-indexed and fast.
-scrub() {
-  LC_ALL=C awk '
-    function keep(c) {
-      if (ws) return
-      seg = seg c
-      if (length(seg) > 1024) ws = 1
-    }
-    function close_quote() {
-      if (!ws) printf "%s", seg
-      seg = ""
-      ws = 0
-      q = 0
-    }
-    {
-      n = length($0)
-      cont = 0
-      for (i = 1; i <= n; i++) {
-        c = substr($0, i, 1)
-        if (q == 1) {
-          if (c == "\047") close_quote()
-          else if (c ~ /[[:space:]]/) ws = 1
-          else keep(c)
-        } else if (q == 2) {
-          if (c == "\"") close_quote()
-          else if (c == "\\" && i == n) cont = 1
-          else if (c == "\\") {
-            i++
-            c = substr($0, i, 1)
-            if (c ~ /[[:space:]]/) ws = 1
-            else keep(c)
-          } else if (c ~ /[[:space:]]/) ws = 1
-          else keep(c)
-        } else if (c == "\\" && i == n) cont = 1
-        else if (c == "\\") {
-          i++
-          printf "%s", substr($0, i, 1)
-        } else if (c == "$" && substr($0, i + 1, 1) == "\047") continue
-        else if (c == "\047") q = 1
-        else if (c == "\"") q = 2
-        else printf "%s", c
-      }
-      if (cont) next
-      if (q) ws = 1
-      else printf "\n"
-    }'
-}
-scrubbed=$(scrub <<<"$cmd") || {
-  echo "BLOCKED: gate cannot parse input (awk failed)" >&2
+# The scrubber lives next to this script, which may be reached through a symlink.
+src="${BASH_SOURCE[0]}"
+[ -L "$src" ] && src=$(readlink "$src")
+scrub_awk="$(cd "$(dirname "$src")" 2>/dev/null && pwd)/lib/gate_scrub.awk"
+[ -r "$scrub_awk" ] || {
+  echo "BLOCKED: gate cannot parse input (missing ${scrub_awk})" >&2
   exit 2
 }
 
-# Fast bail: nothing to do unless gh is invoked (gh or gh.exe).
-grep -Eq '(^|[^[:alnum:]])gh(\.exe)?([[:space:]]|$)' <<<"$scrubbed" || exit 0
+# Two readings of the command (see lib/gate_scrub.awk): one tracks quotes across
+# lines, the other line by line. Each misreads a case the other gets right, such
+# as a multi-line quoted body or an apostrophe in a heredoc or comment, so a
+# write either one shows is gated. Segments split on ; & | and newlines.
+scrub_fail() {
+  echo "BLOCKED: gate cannot parse input (awk failed)" >&2
+  exit 2
+}
+scrubbed=$(LC_ALL=C awk -f "$scrub_awk" <<<"$cmd") || scrub_fail
+perline=$(LC_ALL=C awk -v perline=1 -f "$scrub_awk" <<<"$cmd") || scrub_fail
+segments="${scrubbed}"$'\n'"${perline}"
+segments="${segments//[;&|]/$'\n'}"
 
-gh_sub_re='(^|[^[:alnum:]])gh(\.exe)?([[:space:]]+[^;&|]*)?[[:space:]]'
+gh_re='(^|[^[:alnum:]])gh(\.exe)?([[:space:]]+[^;&|]*)?[[:space:]]'
+gh_segments=$(grep -E "${gh_re}(issue|pr|api)([[:space:]]|$)" <<<"$segments") || exit 0
 
-# Accepted gap: user-defined gh aliases (e.g. `gh ic` for `issue create`) are not
-# resolved, so an aliased write slips through. Resolving aliases means shelling out
-# to `gh alias list`, which the gate deliberately avoids on the hot path.
-is_write() {
-  grep -Eq "${gh_sub_re}issue[[:space:]]+(create|edit|comment|close|reopen|delete|lock|unlock|pin|unpin|transfer|develop)([[:space:]]|$)" <<<"$scrubbed" && return 0
-  grep -Eq "${gh_sub_re}pr[[:space:]]+(create|edit|comment|close|reopen|merge|ready|review)([[:space:]]|$)" <<<"$scrubbed" && return 0
-  grep -Eq "${gh_sub_re}api([[:space:]]|$)" <<<"$scrubbed" || return 1
+# Accepted gaps: user-defined gh aliases (e.g. `gh ic` for `issue create`) are not
+# resolved, since that means shelling out to `gh alias list` on the hot path, and
+# neither are commands built from variables or run through wrappers other than
+# `-c` and `eval` (`g=gh; $g pr create`, `xargs gh`, `ssh host gh ...`).
+is_write() { # segment
+  grep -Eq "${gh_re}issue[[:space:]]+(create|edit|comment|close|reopen|delete|lock|unlock|pin|unpin|transfer|develop)([[:space:]]|$)" <<<"$1" && return 0
+  grep -Eq "${gh_re}pr[[:space:]]+(create|edit|comment|close|reopen|merge|ready|review)([[:space:]]|$)" <<<"$1" && return 0
+  grep -Eq "${gh_re}api([[:space:]]|$)" <<<"$1" || return 1
   # graphql mutations create/comment/close without a path or method we'd otherwise
-  # match. The payload lives inside quotes (stripped from $scrubbed), so match the
+  # match. The payload lives inside quotes (dropped by the scrub), so match the
   # mutation keyword against the original $cmd.
-  grep -Eq "${gh_sub_re}api[[:space:]]+graphql([[:space:]]|$)" <<<"$scrubbed" &&
+  grep -Eq "${gh_re}api[[:space:]]+graphql([[:space:]]|$)" <<<"$1" &&
     grep -Eqi 'mutation' <<<"$cmd" && return 0
   # gh api writes to issues/pulls: an explicit mutating method (-XPOST or -X POST),
   # or an implied POST/PATCH via a field flag (-f/-F/--field/--input/--raw-field).
-  grep -Eq '/(issues|pulls)' <<<"$scrubbed" || return 1
-  grep -Eq -- '(-X[[:space:]]*|--method[[:space:]=]+)(POST|PATCH|PUT|DELETE)' <<<"$scrubbed" && return 0
-  grep -Eq -- '(^|[[:space:]])(-f|-F|--field|--input|--raw-field)([[:space:]=]|$)' <<<"$scrubbed" && return 0
+  grep -Eq '/(issues|pulls)' <<<"$1" || return 1
+  grep -Eq -- '(-X[[:space:]]*|--method[[:space:]=]+)(POST|PATCH|PUT|DELETE)' <<<"$1" && return 0
+  grep -Eq -- '(^|[[:space:]])(-f|-F|--field|--input|--raw-field)([[:space:]=]|$)' <<<"$1" && return 0
   return 1
 }
-is_write || exit 0
+
+# Every repo a write segment names: each --repo/-R value (`-R o/r`, `-Ro/r`,
+# `--repo=o/r`) and each `gh api` repos/<owner>/<repo> path. A segment naming
+# none writes to the cwd repo, recorded as an empty line. Taking all of them,
+# not the one gh would pick, means text that looks like a flag can only add a
+# target, never replace the real one.
+targets_of() { # segment
+  local found
+  found=$(
+    grep -Eo -- '(^|[[:space:]])(--repo[[:space:]=]+|-R[[:space:]=]*)[^[:space:]-][^[:space:]]*' <<<"$1" |
+      sed -E 's/^[[:space:]]*(--repo|-R)[[:space:]=]*//'
+    grep -Eo '(^|[[:space:]=/])repos/[^/[:space:]]+/[^/[:space:]]+' <<<"$1" | sed -E 's#.*repos/##'
+  )
+  if [ -n "$found" ]; then printf '%s\n' "$found"; else printf '\n'; fi
+}
+
+targets=""
+while IFS= read -r seg; do
+  is_write "$seg" && targets+="$(targets_of "$seg")"$'\n'
+done <<<"$gh_segments"
+[ -n "$targets" ] || exit 0
 
 state_dir="${HOME}/.claude/state"
 mkdir -p "$state_dir" 2>/dev/null || true
@@ -128,52 +113,45 @@ mkdir -p "$state_dir" 2>/dev/null || true
 # the normal owner -- this sweep is the backstop for crashed sessions.
 find "$state_dir" -name 'repovis-*' -type f -mtime +1 -delete 2>/dev/null || true
 
-# Resolve the target repo from an explicit flag. Read the scrubbed copy, so a
-# `-R` quoted inside a body is not taken for the target (a quoted owner/repo is
-# unwrapped there, so it survives). gh keeps the last of repeated flags.
-repo=$(grep -Eo -- '(--repo|-R)[[:space:]=]+[^[:space:]]+' <<<"$scrubbed" | tail -n 1 |
-  sed -E 's/^(--repo|-R)[[:space:]=]+//')
-
-# `gh api` carries the target repo in the URL path (`/repos/<owner>/<repo>/...`),
-# not a --repo flag. Without parsing it, a `gh api` write to a PUBLIC repo issued
-# from inside a PRIVATE checkout would resolve visibility from the cwd remote and
-# be exempted -- a fail-open straight past the gate. An explicit --repo flag still
-# wins; otherwise pull owner/repo from the api path so the visibility check
-# targets the repo actually being written. (Read $scrubbed so a repo path inside
-# a quoted argument is not mistaken for the target.)
-if [ -z "$repo" ]; then
-  repo=$(printf '%s' "$scrubbed" |
-    grep -Eo '(^|[[:space:]=/])repos/[^/[:space:]]+/[^/[:space:]]+' | head -1 |
-    sed -E 's#.*repos/##')
-fi
-
 # Resolve repo identity and visibility in one gh call: "<nameWithOwner>\t<vis>".
 # A flagless write resolves identity from the cwd remote. The cache is keyed on
 # that identity (not a shared "__cwd__" slot), so cd-ing from a private to a public
 # repo can't reuse a stale PRIVATE verdict.
-if [ -n "$repo" ]; then
-  resolved=$(gh repo view "$repo" --json nameWithOwner,visibility \
-    -q '"\(.nameWithOwner)\t\(.visibility)"' 2>/dev/null || true)
-else
-  resolved=$(gh repo view --json nameWithOwner,visibility \
-    -q '"\(.nameWithOwner)\t\(.visibility)"' 2>/dev/null || true)
-fi
-name="${resolved%%$'\t'*}"
-visibility=""
-[ -n "$resolved" ] && [ "$resolved" != "$name" ] && visibility="${resolved#*$'\t'}"
-
-# Key on the resolved identity; an explicit flag is the identity when resolution
-# failed (offline). Without either there is nothing stable to cache against.
-key="${name:-$repo}"
-if [ -n "$key" ]; then
-  key="${key//[^A-Za-z0-9_.-]/_}"
-  visfile="${state_dir}/repovis-${sid}-${key}"
-  if [ -n "$visibility" ]; then
-    printf '%s' "$visibility" >"$visfile" 2>/dev/null || true
-  elif [ -s "$visfile" ]; then
-    visibility=$(cat "$visfile" 2>/dev/null || echo "")
+visibility_of() { # repo, or empty for the cwd remote
+  local resolved name vis="" key visfile
+  if [ -n "$1" ]; then
+    resolved=$(gh repo view "$1" --json nameWithOwner,visibility \
+      -q '"\(.nameWithOwner)\t\(.visibility)"' 2>/dev/null || true)
+  else
+    resolved=$(gh repo view --json nameWithOwner,visibility \
+      -q '"\(.nameWithOwner)\t\(.visibility)"' 2>/dev/null || true)
   fi
-fi
+  name="${resolved%%$'\t'*}"
+  [ -n "$resolved" ] && [ "$resolved" != "$name" ] && vis="${resolved#*$'\t'}"
+  # Key on the resolved identity; an explicit flag is the identity when resolution
+  # failed (offline). Without either there is nothing stable to cache against.
+  key="${name:-$1}"
+  if [ -n "$key" ]; then
+    key="${key//[^A-Za-z0-9_.-]/_}"
+    visfile="${state_dir}/repovis-${sid}-${key}"
+    if [ -n "$vis" ]; then
+      printf '%s' "$vis" >"$visfile" 2>/dev/null || true
+    elif [ -s "$visfile" ]; then
+      vis=$(cat "$visfile" 2>/dev/null || echo "")
+    fi
+  fi
+  printf '%s' "$vis"
+}
+
+# Exempt only when every target is not world-visible.
+visibility="PRIVATE"
+while IFS= read -r target; do
+  case "$(visibility_of "$target")" in
+  PRIVATE | INTERNAL) ;;
+  PUBLIC) [ -n "$visibility" ] && visibility="PUBLIC" ;;
+  *) visibility="" ;;
+  esac
+done < <(sort -u <<<"${targets%$'\n'}")
 
 case "$visibility" in
 PRIVATE | INTERNAL) exit 0 ;; # not world-visible -> exempt

@@ -244,6 +244,18 @@ gh -R pub/repo p\r create -t x -b y
 gh -R pub/repo $'pr' create -t x -b y
 gh -R "pub/repo" pr create -t x -b y
 gh "api" -X POST /repos/pub/repo/issues -f title=x
+gh pr create -R pub/repo --title "-R=priv/x" -b y
+gh pr create -R pub/repo --title fix-R=priv/x -b y
+gh pr create -Rpub/repo -t x -b y
+gh pr create -R pub/repo -t x -b y && gh pr view -R priv/x
+gh api repos/pub/repo/issues -f title=t -f body=--repo=priv/y
+echo $'\'' ; gh pr create -R pub/repo -t x ; echo $'\''
+$'\x67h' -R pub/repo pr create -t x -b y
+$'\147\150' -R pub/repo pr create -t x -b y
+gh -R pub/repo $"pr" create -t x -b y
+echo "$(gh pr create -R pub/repo -t x -b y)"
+bash -c 'gh pr create -R pub/repo -t x -b y'
+eval "gh pr create -R pub/repo -t x -b y"
 EOF
 run_gate "gh -R pub/repo pr \\
   create -t x -b y" G17 PRIVATE priv/repo
@@ -255,16 +267,40 @@ run_gate "g\\
 h -R pub/repo pr create -t x -b y" G17 PRIVATE priv/repo
 [ "$G_RC" = 2 ] || fail_msg "G: line continuation inside gh should block (got $G_RC)"
 
-# A quoted literal that spans lines is still data, not a command.
-run_gate "echo 'first line
-gh issue create -t x'" G18 PUBLIC
-[ "$G_RC" = 0 ] || fail_msg "G: multi-line quoted gh write literal should not be gated (got $G_RC)"
+# An apostrophe in a heredoc body or a comment is not a quote to bash, so it
+# must not hide a write on a later line.
+run_gate "git commit -F - <<EOF
+Don't panic
+EOF
+git push -u origin HEAD && gh pr create --fill" G18 PUBLIC
+[ "$G_RC" = 2 ] || fail_msg "G: apostrophe in a heredoc body hid a later write (got $G_RC)"
+run_gate "# don't forget
+gh pr create --fill
+# that's it" G18 PUBLIC
+[ "$G_RC" = 2 ] || fail_msg "G: apostrophe in a comment hid a later write (got $G_RC)"
 # An escaped quote does not end a double-quoted literal.
 run_gate 'echo "say \"gh issue create -t x\" now"' G18 PUBLIC
 [ "$G_RC" = 0 ] || fail_msg "G: escaped quotes inside a literal should not end it (got $G_RC)"
 # But an escaped quote outside any literal does not start one either.
 run_gate 'echo \"; gh pr create -R pub/repo -t x -b y; echo \"' G18 PRIVATE priv/repo
 [ "$G_RC" = 2 ] || fail_msg "G: escaped quotes around a real write should not hide it (got $G_RC)"
+
+# Normal writes to a private repo stay exempt from a public checkout.
+run_gate "gh pr create -R \"priv/repo\" -t x -b \"it's fine
+second line\"" G19 PUBLIC pub/repo
+[ "$G_RC" = 0 ] || fail_msg "G: quoted private -R with a multi-line body should be exempt (got $G_RC)"
+run_gate "gh issue comment 3 -R priv/repo -b 'see gh pr create docs'" G19 PUBLIC pub/repo
+[ "$G_RC" = 0 ] || fail_msg "G: private write quoting a gh command should be exempt (got $G_RC)"
+
+# Without its scrubber the gate cannot read the command, so it blocks.
+NOLIB="$(mktemp -d)"
+cp "$G" "$NOLIB/gate.sh"
+jq -nc '{tool_name:"Bash",tool_input:{command:"gh pr create -t x"},session_id:"G20"}' |
+  HOME="$TMPHOME" PATH="$BIN:$PATH" FAKE_VISIBILITY=PRIVATE bash "$NOLIB/gate.sh" >"$_g_out" 2>&1
+G_RC=$?
+rm -r "$NOLIB"
+[ "$G_RC" = 2 ] || fail_msg "G: missing gate_scrub.awk should fail closed (got $G_RC)"
+grep -q 'gate_scrub.awk' "$_g_out" || fail_msg "G: missing-scrubber message should name the file"
 
 echo "public-review-gate: checks ran"
 [ "$fail" -eq 0 ] || {
