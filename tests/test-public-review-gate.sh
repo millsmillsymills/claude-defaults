@@ -328,6 +328,17 @@ done
 run_gate 'gh pr view 1 --json body -q .body | grep -c "gh pr create"' G22 PUBLIC
 [ "$G_RC" = 0 ] || fail_msg "G: grep -c on a quoted gh literal should not be gated (got $G_RC)"
 
+# gh api reads with fields and an explicit GET, and graphql reads whose only
+# "mutation" is part of another word, are not writes.
+run_gate "gh api -X GET search/issues -f q=repo:o/r" G23 PUBLIC
+[ "$G_RC" = 0 ] || fail_msg "G: gh api -X GET with fields should not be gated (got $G_RC)"
+run_gate "gh api repos/o/r/pulls -f state=open --method GET" G23 PUBLIC
+[ "$G_RC" = 0 ] || fail_msg "G: gh api --method GET with fields should not be gated (got $G_RC)"
+run_gate "gh api -X GET -X POST repos/o/r/issues -f title=x" G23 PUBLIC
+[ "$G_RC" = 2 ] || fail_msg "G: a mutating method next to GET should still block (got $G_RC)"
+run_gate "gh api graphql -f query='{ repository(owner:\"o\", name:\"mutations\") { id } }'" G23 PUBLIC
+[ "$G_RC" = 0 ] || fail_msg "G: graphql read naming 'mutations' should not be gated (got $G_RC)"
+
 # Normal writes to a private repo stay exempt from a public checkout.
 run_gate "gh pr create -R \"priv/repo\" -t x -b \"it's fine
 second line\"" G19 PUBLIC pub/repo

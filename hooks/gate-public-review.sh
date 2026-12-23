@@ -100,7 +100,7 @@ is_write() { # segment
   # mutation keyword against the original $cmd; a query read from a file cannot
   # be checked, so it counts as a write.
   if grep -Eq "${gh_re}api[[:space:]]+graphql([[:space:]]|$)" <<<"$1"; then
-    grep -Eqi 'mutation' <<<"$cmd" && return 0
+    grep -Eqi '(^|[^[:alnum:]_])mutation([^[:alnum:]_]|$)' <<<"$cmd" && return 0
     grep -Eq -- '(=@|--input)' <<<"$1" && return 0
   fi
   # gh api writes to issues/pulls: an explicit mutating method (-XPOST, -X POST,
@@ -109,6 +109,9 @@ is_write() { # segment
   # cannot be read, so it counts.
   grep -Eqi '/(issues|pulls)|%' <<<"$1" || return 1
   grep -Eqi -- '(^|[[:space:]])(-[A-Za-z]*X[[:space:]]*|--method[[:space:]=]+)(POST|PATCH|PUT|DELETE)' <<<"$1" && return 0
+  # Fields with only an explicit GET (a search, a filtered list) are a read.
+  grep -Eqi -- '(^|[[:space:]])(-[A-Za-z]*X[[:space:]]*|--method[[:space:]=]+)(GET|HEAD)([[:space:]]|$)' <<<"$1" &&
+    return 1
   grep -Eq -- '(^|[[:space:]])(-[A-Za-z]*[fF]|--(raw-)?field|--input)' <<<"$1" && return 0
   return 1
 }
