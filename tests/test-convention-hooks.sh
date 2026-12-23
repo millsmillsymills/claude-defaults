@@ -163,16 +163,33 @@ out=$(run_d '/tmp/project/notes.txt')
 E="hooks/enforce-session-worktree.sh"
 _e_out="$(mktemp "$TMPHOME/e_out.XXXXXX")"
 
-# A throwaway git repo acts as the shared main checkout.
-E_REPO="$TMPHOME/repo"
+# Exercise main checkouts whose own path contains a worktrees component.
+E_REPO="$TMPHOME/worktrees/main repo"
 git init -q "$E_REPO" 2>/dev/null
 
-run_e() { # mode sid cwd
+run_e() { # mode sid cwd [output]
   jq -nc --arg s "$2" --arg d "$3" '{session_id:$s, cwd:$d}' |
-    HOME="$TMPHOME" bash "$E" "$1" >"$_e_out" 2>/dev/null
+    HOME="$TMPHOME" bash "$E" "$1" >"${4:-$_e_out}" 2>/dev/null
 }
 
 e_marker() { find "$TMPHOME/.claude/state" -name 'worktree-owner-*' 2>/dev/null | head -1; }
+
+check_e_unreadable() {
+  local marker="$1" checkout="$2" mode
+  cp "$marker" "$TMPHOME/original" || fail_msg "E: could not save the owner marker"
+  chmod 000 "$marker" || fail_msg "E: could not restrict the owner marker"
+  [ -w "${marker%/*}" ] || fail_msg "E: state directory must be writable"
+  if cat "$marker" >/dev/null 2>&1; then
+    fail_msg "E: could still read the mode 000 marker"
+  fi
+  for mode in start end; do
+    run_e "$mode" E2 "$checkout" || fail_msg "E: peer $mode failed on unreadable marker"
+    [ -n "$(find "$marker" -type f -perm 000 -print 2>/dev/null)" ] ||
+      fail_msg "E: peer $mode removed the marker or changed mode 000"
+  done
+  chmod 600 "$marker" || fail_msg "E: could not restore marker permissions"
+  cmp -s "$TMPHOME/original" "$marker" || fail_msg "E: peer changed the unreadable marker"
+}
 
 # First session claims the marker silently.
 run_e start E1 "$E_REPO"
@@ -183,24 +200,166 @@ run_e start E1 "$E_REPO"
 run_e start E1 "$E_REPO"
 [ ! -s "$_e_out" ] || fail_msg "E: owner re-start should emit nothing"
 
-# A second session in the same checkout gets the worktree advisory.
-run_e start E2 "$E_REPO"
-jq -e '.hookSpecificOutput.additionalContext' "$_e_out" >/dev/null 2>&1 ||
-  fail_msg "E: parallel session did not get worktree advisory"
+check_e_peer() {
+  run_e start "$1" "$2" || fail_msg "E: $1 start failed"
+  jq -se 'length == 1 and .[0].hookSpecificOutput.hookEventName == "SessionStart" and
+    (.[0].hookSpecificOutput.additionalContext |
+      contains("peer_worktree.py") and contains(".worktrees/") and
+      (contains("worktree add ../") or contains("EnterWorktree") | not))' "$_e_out" >/dev/null ||
+    fail_msg "E: $1 should receive one advisory with the checked launcher"
+  run_e end "$1" "$2" || fail_msg "E: $1 end failed"
+}
 
-# The advisory does not steal ownership; end from the owner releases it.
-run_e end E1 "$E_REPO"
-[ -z "$(e_marker)" ] || fail_msg "E: end did not release owner marker"
+check_e_sweep() {
+  local marker="$1" other="$2" expired="$TMPHOME/.claude/state/worktree-owner-expired"
+  cp "$marker" "$TMPHOME/fresh" || fail_msg "E: could not save the fresh claim"
+  printf 'expired 1\n' >"$expired" || fail_msg "E: could not seed an expired claim"
+  touch -t 200001010000 "$expired" || fail_msg "E: could not age the expired claim"
+
+  run_e start E3 "$other" || fail_msg "E: start in the other checkout failed"
+  [ ! -s "$_e_out" ] || fail_msg "E: the other checkout should start silently"
+  grep -q '^E3 ' "$TMPHOME/.claude/state"/worktree-owner-* ||
+    fail_msg "E: the other checkout has no owner"
+  [ ! -e "$expired" ] || fail_msg "E: sweep kept an expired claim"
+  cmp -s "$TMPHOME/fresh" "$marker" || fail_msg "E: sweep lost the fresh claim"
+
+  check_e_peer E2 "$E_REPO"
+  run_e end E3 "$other" || fail_msg "E: end in the other checkout failed"
+  cmp -s "$TMPHOME/fresh" "$marker" || fail_msg "E: peer changed the fresh claim"
+  run_e end E1 "$E_REPO" || fail_msg "E: owner end failed"
+  [ -z "$(e_marker)" ] || fail_msg "E: end did not release owner marker"
+}
+
+e_claim=$(e_marker)
+e_other="$TMPHOME/other repo"
+git init -q "$e_other" || fail_msg "E: could not create another checkout"
+touch -t 200001010000 "$e_claim" || fail_msg "E: could not age the owner marker"
+check_e_sweep "$e_claim" "$e_other"
+
+if [ "$EUID" -ne 0 ]; then
+  run_e start E1 "$E_REPO" || fail_msg "E: could not claim the checkout again"
+  check_e_unreadable "$e_claim" "$E_REPO"
+  touch -t 200001010000 "$e_claim" || fail_msg "E: could not age the owner marker"
+  check_e_unreadable "$e_claim" "$E_REPO"
+  e_old="$TMPHOME/.claude/state/worktree-owner-abandoned"
+  printf 'abandoned 1\n' >"$e_old" || fail_msg "E: could not seed an expired marker"
+  touch -t 200001010000 "$e_old" || fail_msg "E: could not age the abandoned marker"
+  check_e_unreadable "$e_claim" "$e_other"
+  [ ! -e "$e_old" ] || fail_msg "E: sweep left an abandoned checkout's marker"
+  check_e_sweep "$e_claim" "$e_other"
+else
+  echo "SKIP: unreadable owner marker requires a non-root user"
+fi
 
 # After release the next session claims cleanly and silently.
 run_e start E2 "$E_REPO"
 [ ! -s "$_e_out" ] || fail_msg "E: post-release claim should emit nothing"
 run_e end E2 "$E_REPO"
 
+check_e_claim() {
+  run_e start "$1" "$2" || fail_msg "E: $1 start failed"
+  [ ! -s "$_e_out" ] || fail_msg "E: $1 should claim silently"
+  grep -qs "^$1 " "$TMPHOME/.claude/state"/worktree-owner-* ||
+    fail_msg "E: $1 has no owner marker"
+}
+
+check_e_distinct() {
+  local first="$1" second="$2" marker
+  git init -q "$first" || fail_msg "E: could not create the first checkout"
+  git init -q "$second" || fail_msg "E: could not create the second checkout"
+  check_e_claim Alpha "$first"
+  marker=$(e_marker)
+  check_e_claim Bravo "$second"
+  check_e_peer PeerA "$first"
+  check_e_peer PeerB "$second"
+  run_e end Alpha "$first" || fail_msg "E: Alpha end failed"
+  [ ! -e "$marker" ] || fail_msg "E: Alpha kept its marker"
+  grep -qs '^Bravo ' "$(e_marker)" || fail_msg "E: Alpha released Bravo's claim"
+  run_e end Bravo "$second" || fail_msg "E: Bravo end failed"
+  [ -z "$(e_marker)" ] || fail_msg "E: Bravo kept its marker"
+}
+
+e_dot="$TMPHOME/shared.one"
+e_under="$TMPHOME/shared_one"
+check_e_distinct "$e_dot" "$e_under"
+ln -s "$e_dot" "$TMPHOME/alias" || fail_msg "E: could not link the checkout"
+check_e_claim Alpha "$e_dot"
+check_e_peer PeerA "$TMPHOME/alias"
+run_e end Alpha "$e_dot" || fail_msg "E: Alpha end failed"
+
+if [ "$EUID" -ne 0 ]; then
+  check_e_claim Alpha "$e_dot"
+  e_alpha=$(e_marker)
+  cp "$e_alpha" "$TMPHOME/alpha" || fail_msg "E: could not save Alpha's claim"
+  chmod 000 "$e_alpha" || fail_msg "E: could not restrict Alpha's marker"
+  check_e_claim Bravo "$e_under"
+  check_e_peer PeerB "$e_under"
+  run_e end Bravo "$e_under" || fail_msg "E: Bravo end failed"
+  [ -z "$(find "$TMPHOME/.claude/state" -name 'worktree-owner-*' ! -name "${e_alpha##*/}")" ] ||
+    fail_msg "E: Bravo kept its marker while Alpha's marker was unreadable"
+  [ ! -r "$e_alpha" ] || fail_msg "E: Bravo changed Alpha's permissions"
+  chmod 600 "$e_alpha" || fail_msg "E: could not restore Alpha's marker"
+  cmp -s "$TMPHOME/alpha" "$e_alpha" || fail_msg "E: Bravo changed Alpha's claim"
+  run_e end Alpha "$e_dot" || fail_msg "E: Alpha end failed"
+  [ -z "$(e_marker)" ] || fail_msg "E: a marker survived both releases"
+fi
+
+check_e_distinct "$TMPHOME/plain" "$TMPHOME/plain"$'\n'
+e_deep="$TMPHOME/$(printf '%0240d' 0)"
+check_e_distinct "$e_deep/a" "$e_deep/b"
+
+check_e_release() {
+  local marker="$2" owner="$3" other="$4"
+  cp "$marker" "$TMPHOME/claimed" || fail_msg "E: $1 could not save the marker"
+  run_e end "$other" "$E_REPO" || fail_msg "E: $1 peer end failed"
+  cmp -s "$TMPHOME/claimed" "$marker" || fail_msg "E: $1 peer changed the owner marker"
+  run_e end "$owner" "$E_REPO" || fail_msg "E: $1 owner end failed"
+  [ -z "$(e_marker)" ] || fail_msg "E: $1 owner did not release the marker"
+}
+
+check_e_owner() {
+  local marker="$2" owner other
+  owner=$(cut -d' ' -f1 "$marker")
+  case "$owner" in
+  E4) other=E5 ;;
+  E5) other=E4 ;;
+  *)
+    fail_msg "E: $1 starts left no valid owner"
+    return
+    ;;
+  esac
+  [ ! -s "$TMPHOME/$owner" ] || fail_msg "E: $1 owner received output"
+  jq -se 'length == 1 and (.[0].hookSpecificOutput |
+    .hookEventName == "SessionStart" and (.additionalContext | contains("peer_worktree.py")))' \
+    "$TMPHOME/$other" >/dev/null || fail_msg "E: $1 peer should receive one advisory"
+
+  check_e_release "$1" "$marker" "$owner" "$other"
+}
+
+check_e_pair() {
+  local first
+  run_e start E4 "$E_REPO" "$TMPHOME/E4" &
+  first=$!
+  run_e start E5 "$E_REPO" "$TMPHOME/E5" || fail_msg "E: $1 start failed"
+  wait "$first" || fail_msg "E: $1 background start failed"
+  check_e_owner "$1" "$(e_marker)"
+}
+
+check_e_pair unclaimed
+run_e start old "$E_REPO"
+: >"$(e_marker)" || fail_msg "E: could not empty the marker"
+check_e_pair empty
+run_e start old "$E_REPO"
+printf 'old 1\n' >"$(e_marker)" || fail_msg "E: could not expire the marker"
+check_e_pair expired
+
 # Outside a git repo: no marker, no output.
 run_e start E3 "$TMPHOME"
 [ -z "$(e_marker)" ] || fail_msg "E: non-repo cwd should not claim a marker"
 [ ! -s "$_e_out" ] || fail_msg "E: non-repo cwd should emit nothing"
+
+HOME="$TMPHOME" python3 tests/test_peer_worktree.py ||
+  fail_msg "E: peer worktree launcher"
 
 # === Hook F: stop-guard.sh -- re-prompt cap and background-agent wait ===
 F="hooks/stop-guard.sh"
