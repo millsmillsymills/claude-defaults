@@ -256,6 +256,33 @@ gh -R pub/repo $"pr" create -t x -b y
 echo "$(gh pr create -R pub/repo -t x -b y)"
 bash -c 'gh pr create -R pub/repo -t x -b y'
 eval "gh pr create -R pub/repo -t x -b y"
+gh pr create>/dev/null -R pub/repo -t a -b b
+gh>/dev/null -R pub/repo pr create -t a -b b
+gh -R pub/repo pr>/dev/null create -t a -b b
+gh -R pub/repo pr comment<&- 1 -b x
+gh api>/dev/null repos/pub/repo/issues -f title=x
+(gh -R pub/repo pr ready)
+x=$(gh -R pub/repo pr ready)
+gh issue new -R pub/repo -t a -b b
+gh pr new -R pub/repo -t a -b b
+gh pr revert 12 -R pub/repo
+gh pr -R pub/repo create -t a -b b
+gh issue --repo pub/repo comment 1 -b x
+gh pr comment https://github.com/pub/repo/pull/1 -b x
+GH_REPO=pub/repo gh issue create -t a -b b
+cd ../pubrepo && gh pr create -t a -b b
+gh api -X POST /repositories/123/issues -f title=x
+gh api repos/pub/repo/issues -ftitle=x
+gh api repos/pub/repo/issues -iXPOST
+gh api graphql -F query=@q.gql
+gh api graphql --input q.json
+gh -R pub/repo pr {create,} -t a -b b
+gh -R pub/repo pr cr$()eate -t a -b b
+gh -R pub/repo pr ${u:-create} -t a -b b
+$(which gh) -R pub/repo pr create -t a -b b
+bash -lc "gh pr create -R pub/repo -t a -b b"
+bash -ec 'gh pr create -R pub/repo -t a'
+sh -c -- 'gh pr create -R pub/repo -t a'
 EOF
 run_gate "gh -R pub/repo pr \\
   create -t x -b y" G17 PRIVATE priv/repo
@@ -284,6 +311,22 @@ run_gate 'echo "say \"gh issue create -t x\" now"' G18 PUBLIC
 # But an escaped quote outside any literal does not start one either.
 run_gate 'echo \"; gh pr create -R pub/repo -t x -b y; echo \"' G18 PRIVATE priv/repo
 [ "$G_RC" = 2 ] || fail_msg "G: escaped quotes around a real write should not hide it (got $G_RC)"
+
+# Quote state thrown off by a comment, heredoc or nested quote must not hide a
+# write between two multi-line strings.
+for lead in "# don't" "cat <<'EOF'
+it's
+EOF" "echo \"\$(printf '\"')\""; do
+  run_gate "$lead
+echo \"a
+b\"; gh pr create -R pub/repo -t a -b b; echo \"
+c\"" G21 PRIVATE priv/repo
+  [ "$G_RC" = 2 ] || fail_msg "G: write between multi-line strings after '${lead%%$'\n'*}' should block (got $G_RC)"
+done
+
+# A count in a read-only pipeline is not a shell's -c.
+run_gate 'gh pr view 1 --json body -q .body | grep -c "gh pr create"' G22 PUBLIC
+[ "$G_RC" = 0 ] || fail_msg "G: grep -c on a quoted gh literal should not be gated (got $G_RC)"
 
 # Normal writes to a private repo stay exempt from a public checkout.
 run_gate "gh pr create -R \"priv/repo\" -t x -b \"it's fine
