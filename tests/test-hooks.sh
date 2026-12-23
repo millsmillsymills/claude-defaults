@@ -112,6 +112,7 @@ python3 hooks/secret-gap-guard.py --self-test >/dev/null ||
 sgg_run() {
   printf '%s' "$1" | bash hooks/run-hook.sh secret-gap-guard.py 2>/dev/null
 }
+# shellcheck disable=SC2016 # the JSON payloads are literal; $(...) must not expand
 for pair in \
   'deny|{"tool_name":"Bash","tool_input":{"command":"cat .env*"}}' \
   'deny|{"tool_name":"Bash","tool_input":{"command":"gh auth token"}}' \
