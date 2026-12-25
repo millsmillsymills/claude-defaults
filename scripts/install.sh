@@ -50,7 +50,7 @@ usage() {
   echo "Options:"
   echo "  --dry-run   Show what would be done without making changes"
   echo "  --force     Overwrite existing entries even if they're foreign symlinks"
-  exit 0
+  echo "  --help, -h  Show this help"
 }
 
 log() { echo "  $1"; }
@@ -58,6 +58,12 @@ ok() { echo "  OK: $1"; }
 skip() { echo "  SKIP: $1"; }
 warn() { echo "  WARN: $1" >&2; }
 dry() { echo "  DRY-RUN: $1"; }
+
+ensure_install_dir() {
+  if [ "$DRY_RUN" != "1" ]; then
+    mkdir -p "$1"
+  fi
+}
 
 ensure_backup_dir() {
   [ -d "$BACKUP_DIR" ] && return 0
@@ -125,57 +131,35 @@ install_symlink() {
     else
       rm -f "$dst"
     fi
-  elif [ -e "$dst" ]; then
+  elif [ -f "$dst" ]; then
     backup_existing "$dst"
+  elif [ -e "$dst" ]; then
+    warn "Expected a file or symlink at $dst. Move the existing entry manually."
+    return 1
   fi
   mkdir -p "$(dirname "$dst")"
   ln -s "$src" "$dst"
   ok "$desc -> $dst"
 }
 
-# Remove only exact current/retired managed handler identities. A mixed group
-# keeps its matcher and every other handler in order; unknown/custom groups
-# are not sorted or deduplicated. Appending defaults after stripping their
-# exact copies makes a normal reinstall idempotent.
-merge_settings() {
-  local existing="$1" out="$2"
-  jq -s --slurpfile historical "${REPO_DIR}/scripts/managed-hook-migrations.json" '
-        def identity($event; $group): [$event, ($group.matcher // "*"), .];
-        .[0] as $existing | .[1] as $new |
-        ($existing.hooks // {}) as $eh |
-        ($new.hooks // {}) as $nh |
-        ($historical[0] + [
-            $nh | to_entries[] | .key as $event | .value[] as $group |
-            $group.hooks[] | identity($event; $group)
-        ]) as $managed |
-        $existing * $new |
-        .cleanupPeriodDays = ($existing.cleanupPeriodDays // $new.cleanupPeriodDays) |
-        .permissions.deny = (
-            ($existing.permissions.deny // []) +
-            ($new.permissions.deny // []) | unique
-        ) |
-        .permissions.allow = (
-            ($existing.permissions.allow // []) +
-            ($new.permissions.allow // []) | unique
-        ) |
-        .hooks = (
-            reduce ((($eh | keys) + ($nh | keys)) | unique[]) as $event ({};
-                .[$event] = (
-                    [ ($eh[$event] // [])[] as $group |
-                      if (($group.hooks | type) != "array") or (($group.hooks | length) == 0)
-                      then $group
-                      else
-                        $group | .hooks |= map(
-                            identity($event; $group) as $id | select(any($managed[]; . == $id) | not)
-                        ) | select((.hooks | length) > 0)
-                      end
-                    ]
-                    + ($nh[$event] // [])
-                )
-            )
-        )
-    ' "$existing" "${REPO_DIR}/settings.json" >"$out"
-  jq . <"$out" >/dev/null # validate before the caller renames it into place
+# shellcheck source=scripts/merge-settings.sh
+source "$REPO_DIR/scripts/merge-settings.sh"
+
+settings_source() {
+  local target="$1" current
+  if [ -L "$target" ]; then
+    current=$(resolve_link "$target")
+    if [ ! -f "$target" ] || [ ! -f "$current" ]; then
+      warn "Cannot merge settings.json through a broken or non-file link. Check $target."
+      return 1
+    fi
+    printf '%s\n' "$current"
+  elif [ -f "$target" ]; then
+    printf '%s\n' "$target"
+  elif [ -e "$target" ]; then
+    warn "Expected a file at $target. Check the settings path."
+    return 1
+  fi
 }
 
 install_settings() {
@@ -193,20 +177,8 @@ install_settings() {
 
   mkdir -p "$CLAUDE_DIR"
 
-  # Resolve the current settings content (following a symlink) without mutating
-  # anything yet, so we can compute the prospective merge and skip only when it
-  # would change nothing. "Already installed" then means "up to date" rather
-  # than merely "our hooks are present" -- so a later template edit (a new
-  # permission or hook) propagates on a plain re-run instead of being silently
-  # swallowed by a presence check that can never deliver a template change.
-  local current="" is_symlink=0
-  if [ -L "$target" ]; then
-    is_symlink=1
-    current=$(resolve_link "$target")
-    { [ -n "$current" ] && [ -f "$current" ]; } || current=""
-  elif [ -f "$target" ]; then
-    current="$target"
-  fi
+  local current
+  current=$(settings_source "$target")
 
   # Without jq we can't compute a merge; refuse rather than clobber existing
   # settings (or write a non-canonical fresh copy), and say what's needed.
@@ -215,26 +187,34 @@ install_settings() {
     return
   fi
 
-  # Fresh install: merge against an empty document so the file lands in the same
-  # canonical (sorted/deduped) form a re-merge produces -- otherwise the first
-  # later re-run would rewrite it just to sort, defeating the no-op check below.
+  write_settings "$target" "$current"
+}
+
+# Keep cleanup local to this merge. A fixed sibling could be the target of
+# settings.json itself, even if its name looks like a scratch file.
+write_settings() (
+  local target="$1" current="$2" merged
+  merged=$(mktemp "$target.XXXXXXXX")
+  trap 'rm -f "$merged"' EXIT
   if [ -z "$current" ]; then
-    local empty="${target}.empty"
-    printf '{}' >"$empty"
-    merge_settings "$empty" "$target"
-    rm -f "$empty"
+    merge_settings - "$merged" <<<'{}'
+    mv "$merged" "$target"
+    trap - EXIT
     manifest_add "created ${target} $(file_sha256 "$target")"
     ok "settings -> $target"
     return
   fi
 
-  local merged="${target}.tmp"
+  if ! jq -se 'length == 1 and (.[0] | type == "object")' "$current" >/dev/null; then
+    warn "Expected one JSON object in $target. Correct the settings before installing."
+    return 1
+  fi
+
   merge_settings "$current" "$merged"
 
   # Content-aware idempotency: a true no-op (merge byte-identical to current)
   # skips with no backup and no rewrite. --force always rewrites.
   if [ "$FORCE" != "1" ] && cmp -s "$merged" "$current"; then
-    rm -f "$merged"
     ok "$target (already up to date -- skipping)"
     return
   fi
@@ -242,7 +222,7 @@ install_settings() {
   # The merge changes something (or --force): snapshot the original first. A
   # symlink is resolved to its real file -- moving the link instead would break
   # a relative target and silently drop the user's settings.
-  if [ "$is_symlink" = "1" ]; then
+  if [ -L "$target" ]; then
     ensure_backup_dir
     cp -p "$current" "${BACKUP_DIR}/$(basename "$target")"
     log "backed up (resolved symlink): $target -> ${BACKUP_DIR}/$(basename "$target")"
@@ -254,8 +234,9 @@ install_settings() {
     backup_existing "$target"
   fi
   mv "$merged" "$target"
+  trap - EXIT
   ok "merged settings into $target"
-}
+)
 
 install_mcp() {
   log "--- mcp ---"
@@ -290,13 +271,15 @@ install_claude_md() {
 
 install_statusline() {
   log "--- statusline ---"
-  chmod +x "${REPO_DIR}/scripts/statusline.sh" 2>/dev/null || true
+  if [ "$DRY_RUN" != "1" ]; then
+    chmod +x "${REPO_DIR}/scripts/statusline.sh"
+  fi
   install_symlink "${REPO_DIR}/scripts/statusline.sh" "${CLAUDE_DIR}/statusline.sh" "statusline"
 }
 
 install_commands() {
   log "--- commands ---"
-  mkdir -p "${CLAUDE_DIR}/commands"
+  ensure_install_dir "${CLAUDE_DIR}/commands"
   for cmd in "${REPO_DIR}"/commands/*.md; do
     [ -f "$cmd" ] || continue
     local name
@@ -307,26 +290,26 @@ install_commands() {
 
 install_hooks() {
   log "--- hooks ---"
-  mkdir -p "${CLAUDE_DIR}/hooks/lib"
-  chmod +x "${REPO_DIR}"/hooks/*.sh "${REPO_DIR}"/hooks/*.py 2>/dev/null || true
-  chmod +x "${REPO_DIR}"/hooks/lib/*.py 2>/dev/null || true
+  ensure_install_dir "${CLAUDE_DIR}/hooks/lib"
   for hook in "${REPO_DIR}"/hooks/*.sh "${REPO_DIR}"/hooks/*.py; do
     [ -f "$hook" ] || continue
     local name
     name=$(basename "$hook")
+    if [ "$DRY_RUN" != "1" ]; then chmod +x "$hook"; fi
     install_symlink "$hook" "${CLAUDE_DIR}/hooks/${name}" "hook: ${name}"
   done
   for libfile in "${REPO_DIR}"/hooks/lib/*; do
     [ -f "$libfile" ] || continue
     local name
     name=$(basename "$libfile")
+    if [ "$DRY_RUN" != "1" ] && [[ "$name" = *.py ]]; then chmod +x "$libfile"; fi
     install_symlink "$libfile" "${CLAUDE_DIR}/hooks/lib/${name}" "lib: ${name}"
   done
 }
 
 install_agents() {
   log "--- agents ---"
-  mkdir -p "${CLAUDE_DIR}/agents"
+  ensure_install_dir "${CLAUDE_DIR}/agents"
   local found=0
   for a in "${REPO_DIR}"/agents/*.md; do
     [ -f "$a" ] || continue
@@ -342,7 +325,7 @@ install_agents() {
 
 install_skills() {
   log "--- skills ---"
-  mkdir -p "${CLAUDE_DIR}/skills"
+  ensure_install_dir "${CLAUDE_DIR}/skills"
   local found=0
   for skill_dir in "${REPO_DIR}"/skills/*/; do
     [ -d "$skill_dir" ] || continue
@@ -356,7 +339,9 @@ install_skills() {
     fi
     install_symlink "${skill_dir%/}" "$dst" "skill: ${name}"
   done
-  [ "$found" = "0" ] && log "  (no skills in repo yet — empty scaffold)"
+  if [ "$found" = "0" ]; then
+    log "  (no bundled skills)"
+  fi
 }
 
 install_logs_dir() {
@@ -384,27 +369,42 @@ install_all() {
   install_skills
 }
 
-# Parse arguments
-while [ $# -gt 0 ]; do
-  case "$1" in
-  --dry-run)
-    DRY_RUN=1
-    shift
+# Resolve every name before dispatch so a typo cannot leave a partial install.
+show_help=0
+full=0
+for arg in "$@"; do
+  case "$arg" in
+  --dry-run) DRY_RUN=1 ;;
+  --force) FORCE=1 ;;
+  --help | -h) show_help=1 ;;
+  settings) COMPONENTS+=(install_settings) ;;
+  mcp) COMPONENTS+=(install_mcp) ;;
+  claude-md) COMPONENTS+=(install_claude_md) ;;
+  statusline) COMPONENTS+=(install_statusline) ;;
+  commands) COMPONENTS+=(install_commands) ;;
+  hooks) COMPONENTS+=(install_hooks) ;;
+  agents) COMPONENTS+=(install_agents) ;;
+  skills) COMPONENTS+=(install_skills) ;;
+  logs-dir) COMPONENTS+=(install_logs_dir) ;;
+  all)
+    COMPONENTS+=(install_all)
+    full=1
     ;;
-  --force)
-    FORCE=1
-    shift
-    ;;
-  --help | -h) usage ;;
   *)
-    COMPONENTS+=("$1")
-    shift
+    echo "Unknown component: $arg" >&2
+    usage >&2
+    exit 2
     ;;
   esac
 done
 
+if [ "$show_help" = 1 ]; then
+  usage
+  exit 0
+fi
 if [ ${#COMPONENTS[@]} -eq 0 ]; then
-  COMPONENTS=("all")
+  COMPONENTS=(install_all)
+  full=1
 fi
 
 echo "claude-defaults installer"
@@ -414,32 +414,39 @@ echo "  target: $CLAUDE_DIR"
 [ "$FORCE" = "1" ] && echo "  mode: FORCE"
 echo ""
 
-if ! command -v jq >/dev/null 2>&1; then
-  warn "jq is not installed. Hooks and statusline require jq."
-fi
-if ! command -v python3 >/dev/null 2>&1; then
-  warn "python3 is not installed. Logging hooks require python3."
+if [ "$full" = 1 ] && [ "$DRY_RUN" = 0 ]; then
+  trap 'warn "Full installation incomplete. Resolve the errors above and retry."' EXIT
+  for tool in jq python3; do
+    if ! command -v "$tool" >/dev/null 2>&1; then
+      warn "Full installation requires $tool."
+      exit 1
+    fi
+  done
+else
+  if ! command -v jq >/dev/null 2>&1; then
+    warn "jq is not installed. Hooks and statusline require jq."
+  fi
+  if ! command -v python3 >/dev/null 2>&1; then
+    warn "python3 is not installed. Logging hooks require python3."
+  fi
 fi
 
 for component in "${COMPONENTS[@]}"; do
-  case "$component" in
-  settings) install_settings ;;
-  mcp) install_mcp ;;
-  claude-md) install_claude_md ;;
-  statusline) install_statusline ;;
-  commands) install_commands ;;
-  hooks) install_hooks ;;
-  agents) install_agents ;;
-  skills) install_skills ;;
-  logs-dir) install_logs_dir ;;
-  all) install_all ;;
-  *)
-    echo "Unknown component: $component"
-    usage
-    ;;
-  esac
+  "$component"
 done
 
 echo ""
-echo "Done. Run 'scripts/validate.sh' to verify installation."
+if [ "$full" = 1 ] && [ "$DRY_RUN" = 0 ]; then
+  # Isolate the validator's exit and leave optional MCP reads to standalone validation.
+  (
+    # shellcheck source=scripts/validate.sh
+    source "$REPO_DIR/scripts/validate.sh"
+  )
+  trap - EXIT
+  echo "Done. Verified required components."
+elif [ "$DRY_RUN" = 1 ]; then
+  echo "Done. Preview only."
+else
+  echo "Done. Run 'scripts/validate.sh' to verify installation."
+fi
 if [ -d "$BACKUP_DIR" ]; then echo "Backup created: $BACKUP_DIR"; fi

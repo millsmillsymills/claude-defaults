@@ -1,12 +1,10 @@
 #!/usr/bin/env bash
-set -uo pipefail
+set -euo pipefail
 cd "$(dirname "$0")/.." || exit 1
+source tests/managed-hooks.sh
 
-# 1. settings.json is valid JSON
-python3 -m json.tool <settings.json >/dev/null 2>&1 || {
-  echo "FAIL: settings.json not valid JSON" >&2
-  exit 1
-}
+# 1. settings.json is valid JSON with the exact managed registrations.
+check_managed_hooks template settings.json
 
 # 2. Every hook script referenced in settings.json exists in hooks/
 # shellcheck disable=SC2016  # $HOME is a literal in the JSON command strings, not expanded here

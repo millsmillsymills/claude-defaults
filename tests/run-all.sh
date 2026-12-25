@@ -20,6 +20,7 @@ TESTS=(
   tests/test-hook-fail-closed.sh
   tests/test-mcp-tool-check.sh
   tests/test-install.sh
+  tests/test-install-dry-run.sh
   tests/test-private-install.sh
   tests/test-doctor.sh
   tests/test-statusline.sh

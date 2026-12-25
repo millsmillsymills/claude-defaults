@@ -20,13 +20,32 @@ Each enables a specialized plugin set on top of the global 10.
 ```bash
 git clone https://github.com/millsmillsymills/claude-defaults.git
 cd claude-defaults
-./scripts/install.sh          # Install defaults without MCP servers
-./scripts/validate.sh         # Verify installation
+./scripts/install.sh          # Install and verify defaults without MCP servers
+./scripts/validate.sh         # Also check any optional MCP configuration
 ```
+
+The installer checks every component name before making changes. Use
+`--help` to list the names. With no components or with `all`, a real install
+requires `jq` and `python3` and exits nonzero if a required check fails.
+Individual components skip full validation. If `jq` is missing, `settings`
+alone warns and leaves the settings file untouched.
 
 The install script is idempotent and uses a hybrid model: `settings.json` is jq-merged in place (preserves your existing `enabledPlugins`, `extraKnownMarketplaces`, and `skipAutoPermissionPrompt`); everything else (`CLAUDE.md`, `commands/`, `hooks/`, `hooks/lib/`, `agents/`, `skills/`, `statusline.sh`) is symlinked into `~/.claude/` so edits in either place take effect immediately. Skills are symlinked per-skill so existing non-symlink skills (like `agent-browser`) survive untouched. The first install backs up any conflicting files to `~/.claude/backups/pre-claude-defaults-<ts>/`.
 
 Use `--dry-run` to preview changes, `--force` to overwrite foreign symlinks, or pass specific components (`settings`, `mcp`, `claude-md`, `statusline`, `commands`, `hooks`, `agents`, `skills`, `logs-dir`). During upgrades, an exact match removes only the installer-managed handler inside a hook group; custom sibling handlers and their order are preserved. Run `./scripts/uninstall.sh` to reverse the install (removes our symlinks, restores latest backup).
+
+Validation accepts a settings link when the target passes the settings checks
+and a normal merge would leave it byte-for-byte unchanged. The installer backs
+up changed settings as a file. Uninstall restores saved content links with
+their original targets, but restores changed settings as a regular file.
+After a successful restore, uninstall moves the processed snapshots into a
+new `~/.claude/backups/restored-*` directory. You can still inspect them
+there. A later uninstall skips those snapshots.
+
+If uninstall reports a collision, uncertain backup order or a failed copy, stop.
+Keep the backup directories and `~/.claude/.claude-defaults-install.manifest`
+for manual recovery. Compare the reported path with the backup before replacing
+anything. Some links may already have been removed when a copy fails.
 
 For manual setup or selective installation, see the sections below.
 

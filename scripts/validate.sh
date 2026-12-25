@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-set -uo pipefail
+set -euo pipefail
 
 # Verify claude-defaults installation.
 # Checks expected symlinks, real files, log directory, executability.
@@ -32,12 +32,19 @@ echo "--- tools ---"
 if command -v jq >/dev/null 2>&1; then pass "jq installed"; else fail "jq not installed"; fi
 if command -v python3 >/dev/null 2>&1; then pass "python3 installed"; else fail "python3 not installed"; fi
 
-# settings.json: real file, valid JSON, has hooks
+# A settings link is valid only when a normal install would preserve it.
 echo "--- settings ---"
-if [ -L "${CLAUDE_DIR}/settings.json" ]; then
-  fail "${CLAUDE_DIR}/settings.json is a symlink (should be a real file from jq-merge)"
-elif [ -f "${CLAUDE_DIR}/settings.json" ]; then
-  pass "${CLAUDE_DIR}/settings.json is a real file"
+settings="$CLAUDE_DIR/settings.json"
+if [ -f "$settings" ]; then
+  if [ -L "$settings" ]; then
+    # shellcheck source=scripts/merge-settings.sh
+    source "$REPO_DIR/scripts/merge-settings.sh"
+    if merged_settings "$settings" | cmp -s - "$settings"; then
+      pass "settings.json link points to unchanged merged settings"
+    else
+      fail "settings.json link target differs from the expected merge"
+    fi
+  fi
   if python3 -m json.tool <"${CLAUDE_DIR}/settings.json" >/dev/null 2>&1; then
     pass "settings.json is valid JSON"
   else
@@ -53,7 +60,7 @@ elif [ -f "${CLAUDE_DIR}/settings.json" ]; then
         ($ARGS.positional) as $events |
         [ $events[] as $e | (.hooks[$e] // [])[]?.hooks[]?.command ]
         | .[] | select(. != null)
-    ' --args "${HOOK_EVENTS[@]}" <"${CLAUDE_DIR}/settings.json" 2>/dev/null)
+    ' --args "${HOOK_EVENTS[@]}" <"${CLAUDE_DIR}/settings.json" 2>/dev/null) || wired=""
   # run-hook.sh is load-bearing: every command hook is invoked through it, so a
   # missing wrapper silently breaks all of them. Check it explicitly alongside
   # the security/logging hooks it dispatches. The hook name appears as a bare
@@ -87,7 +94,7 @@ done
 for entry in "${EXPECTED_SYMLINKS[@]}"; do
   path="${entry%|*}"
   expected="${entry#*|}"
-  if [ -L "$path" ]; then
+  if [ -L "$path" ] && [ -f "$path" ]; then
     actual=$(readlink "$path")
     if [ "$actual" = "$expected" ]; then
       pass "$path -> $expected"
@@ -95,7 +102,7 @@ for entry in "${EXPECTED_SYMLINKS[@]}"; do
       fail "$path -> $actual (expected $expected)"
     fi
   else
-    fail "$path is not a symlink"
+    fail "$path is missing or does not link to a file"
   fi
 done
 # Skills: install symlinks each repo skill dir unless a real dir pre-exists,
@@ -133,21 +140,23 @@ for f in "${REPO_DIR}"/hooks/*.sh "${REPO_DIR}"/hooks/*.py; do
 done
 if [ -x "${CLAUDE_DIR}/statusline.sh" ]; then pass "statusline.sh executable"; else fail "statusline.sh not executable"; fi
 
-# MCP config
-echo "--- mcp ---"
-if [ -L "${HOME}/.mcp.json" ]; then
-  warn "Skipping optional symlinked MCP config; not managed by defaults"
-elif [ -f "${HOME}/.mcp.json" ]; then
-  if jq empty "${HOME}/.mcp.json" 2>/dev/null; then
-    pass "${HOME}/.mcp.json valid JSON"
+# Only standalone validation checks the user's optional MCP configuration.
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+  echo "--- mcp ---"
+  if [ -L "${HOME}/.mcp.json" ]; then
+    warn "Skipping optional symlinked MCP config; not managed by defaults"
+  elif [ -f "${HOME}/.mcp.json" ]; then
+    if jq empty "${HOME}/.mcp.json" 2>/dev/null; then
+      pass "${HOME}/.mcp.json valid JSON"
+    else
+      fail "${HOME}/.mcp.json invalid JSON"
+    fi
+    if grep -q "your-.*-here" "${HOME}/.mcp.json" 2>/dev/null; then
+      warn "${HOME}/.mcp.json contains placeholder values"
+    fi
   else
-    fail "${HOME}/.mcp.json invalid JSON"
+    pass "No optional MCP scaffold or config present; default install does not create one"
   fi
-  if grep -q "your-.*-here" "${HOME}/.mcp.json" 2>/dev/null; then
-    warn "${HOME}/.mcp.json contains placeholder values"
-  fi
-else
-  pass "No optional MCP scaffold or config present; default install does not create one"
 fi
 
 echo ""

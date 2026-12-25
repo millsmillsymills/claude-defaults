@@ -253,7 +253,9 @@ Renovate is a GitHub App rather than a built-in, so it needs installing per repo
 
 ### Hooks and worktrees
 
-- Install prek in every repo (`prek install`). Run `prek run` before committing. Configure auto-updates: `prek auto-update --cooldown-days 7`
+- Install prek in every repo (`prek install`). Run `prek run` before committing.
+  On prek 0.4.8 or later, run `prek update --cooldown-days 7` for a single update
+  that skips releases less than seven days old.
 - Parallel subagents require worktrees. Each subagent MUST work in its own worktree (`wt switch <branch>`), not the main repo. Never share working directories.
 
 ### Pull requests

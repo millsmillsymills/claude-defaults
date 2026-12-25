@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.." || exit 1
+source tests/managed-hooks.sh
 root="$PWD"
 scratch=$(mktemp -d -t claude-private-paths.XXXXXX)
 trap 'rm -rf "$scratch"' EXIT
@@ -78,12 +79,15 @@ cat >"$HOME/.claude/settings.json" <<'JSON'
         {"type":"command","command":"$HOME/.claude/hooks/custom-first.py"},
         {"type":"command","command":"$HOME/.claude/hooks/run-hook.sh safety-block.py"},
         {"type":"command","command":"$HOME/.claude/hooks/run-hook.sh safety-block.py","timeout":17},
+        {"type":"command","command":"$HOME/.claude/hooks/run-hook.sh gate-public-review.sh",
+         "timeout":23},
         {"type":"command","command":"$HOME/.claude/hooks/run-hook.sh block-rm-rf.sh"},
         {"type":"command","command":"echo $HOME/.claude/hooks/run-hook.sh log-tool-calls.sh pre"},
         {"type":"command","command":"$HOME/.claude/hooks/custom-last.py"}
       ]},
       {"matcher":"Read","hooks":[
-        {"type":"command","command":"$HOME/.claude/hooks/run-hook.sh safety-block.py"}
+        {"type":"command","command":"$HOME/.claude/hooks/run-hook.sh safety-block.py"},
+        {"type":"command","command":"$HOME/.claude/hooks/run-hook.sh gate-public-review.sh"}
       ]}
     ],
     "SessionEnd": [{"hooks":[
@@ -95,25 +99,101 @@ cat >"$HOME/.claude/settings.json" <<'JSON'
 JSON
 bash "$root/scripts/install.sh" settings >/dev/null
 f="$HOME/.claude/settings.json"
+check_managed_hooks merged "$f"
 jq -e '
   .hooks.PreToolUse[0].matcher == "Bash" and
-  [.hooks.PreToolUse[0].hooks[].command] == [
-    "$HOME/.claude/hooks/custom-first.py",
-    "$HOME/.claude/hooks/run-hook.sh safety-block.py",
-    "echo $HOME/.claude/hooks/run-hook.sh log-tool-calls.sh pre",
-    "$HOME/.claude/hooks/custom-last.py"
+  .hooks.PreToolUse[0].hooks == [
+    {type:"command", command:"$HOME/.claude/hooks/custom-first.py"},
+    {type:"command", command:"$HOME/.claude/hooks/run-hook.sh safety-block.py", timeout:17},
+    {type:"command", command:"$HOME/.claude/hooks/run-hook.sh gate-public-review.sh", timeout:23},
+    {type:"command", command:"echo $HOME/.claude/hooks/run-hook.sh log-tool-calls.sh pre"},
+    {type:"command", command:"$HOME/.claude/hooks/custom-last.py"}
   ] and
-  .hooks.PreToolUse[0].hooks[1].timeout == 17 and
   .hooks.PreToolUse[1].matcher == "Read" and
-  ([.hooks.PreToolUse[].hooks[]|select(.type=="command" and .command=="$HOME/.claude/hooks/run-hook.sh block-rm-rf.py")]|length == 1)' "$f" >/dev/null
+  .hooks.PreToolUse[1].hooks == [
+    {type:"command", command:"$HOME/.claude/hooks/run-hook.sh safety-block.py"},
+    {type:"command", command:"$HOME/.claude/hooks/run-hook.sh gate-public-review.sh"}
+  ] and
+  ([.hooks.PreToolUse[].hooks[] | select(.type == "command" and
+    .command == "$HOME/.claude/hooks/run-hook.sh block-rm-rf.py")] | length == 1)' "$f" >/dev/null
 jq -e '
-  [.hooks.SessionEnd[].hooks[].command|select(. == "$HOME/.claude/hooks/custom-cleanup.sh")]|length == 1' "$f" >/dev/null
+  [.hooks.SessionEnd[].hooks[].command | select(. == "$HOME/.claude/hooks/custom-cleanup.sh")]
+  | length == 1' "$f" >/dev/null
 if jq -r '.hooks.SessionEnd[].hooks[].command' "$f" | grep -q 'log-rotate.sh'; then
   echo "retired payload rotation remains active" >&2
   exit 1
 fi
 cp "$f" "$scratch/first"
 bash "$root/scripts/install.sh" settings >"$scratch/again"
+check_managed_hooks merged "$f"
 cmp -s "$f" "$scratch/first"
 grep -q 'already up to date' "$scratch/again"
+
+expect_rejection() {
+  local stage="$1" rule="$2" input="$3" label="$4" output
+  if output=$(check_managed_hooks "$stage" "$input" 2>&1) ||
+    [ "$output" != "FAIL $stage managed hooks: $rule" ]; then
+    echo "FAIL $stage managed hooks: $label control" >&2
+    exit 1
+  fi
+}
+
+check_gate_change() {
+  local label="$1" edit="$2" stage input
+  for stage in template merged; do
+    input=settings.json
+    if [ "$stage" = merged ]; then input="$f"; fi
+    jq '
+      def gate: .hooks.PreToolUse[] | select(.matcher == "Bash") | .hooks[] |
+        select(. == {type:"command",
+                     command:"$HOME/.claude/hooks/run-hook.sh gate-public-review.sh"});
+    '"$edit" "$input" >"$scratch/changed"
+    expect_rejection "$stage" "public review" "$scratch/changed" "$label"
+  done
+}
+
+check_gate_change missing 'del(gate)'
+check_gate_change event '.hooks.PostToolUse += [{matcher:"Bash", hooks:[gate]}] | del(gate)'
+check_gate_change matcher '.hooks.PreToolUse += [{matcher:"Read", hooks:[gate]}] | del(gate)'
+check_gate_change duplicate '.hooks.PreToolUse += [{matcher:"Bash", hooks:[gate]}]'
+check_gate_change argument 'gate.command += " SYNTHETIC_PRIVATE_ARGUMENT"'
+check_gate_change wrapper 'gate.command |= sub("run-hook"; "other-wrapper")'
+check_gate_change condition 'gate.if = "Bash(echo *)"'
+check_gate_change option 'gate.timeout = 31'
+
+expect_rejection template "unexpected registration" "$f" "extra handlers"
+jq '.hooks.Stop[0].matcher = "*"' "$f" >"$scratch/changed"
+check_managed_hooks merged "$scratch/changed"
+jq '.hooks.Stop[0].hooks[0].prompt += " changed"' "$f" >"$scratch/changed"
+expect_rejection merged "completion check" "$scratch/changed" "prompt"
+
+for invalid in '' '{"SYNTHETIC_PRIVATE_VALUE":' '{}' '{"hooks":[]}'; do
+  printf '%s' "$invalid" >"$scratch/changed"
+  expect_rejection merged "invalid input" "$scratch/changed" "invalid settings"
+done
+for invalid in +23 023 NaN Infinity -Infinity; do
+  jq -c . "$f" | sed "s/\"timeout\":23/\"timeout\":$invalid/" >"$scratch/changed"
+  expect_rejection merged "invalid input" "$scratch/changed" "malformed number"
+  expect_rejection template "invalid input" "$scratch/changed" "malformed number"
+done
+{
+  printf '{"SYNTHETIC_PRIVATE_VALUE":"\377",'
+  tail -c +2 "$f"
+} >"$scratch/changed"
+expect_rejection merged "invalid input" "$scratch/changed" "invalid UTF-8"
+expect_rejection template "invalid input" "$scratch/changed" "invalid UTF-8"
+cat settings.json "$f" >"$scratch/changed"
+expect_rejection merged "invalid input" "$scratch/changed" "multiple documents"
+jq '.hooks.Stop[0].hooks |= (to_entries | map(.key |= tostring) | from_entries)' \
+  "$f" >"$scratch/changed"
+expect_rejection merged "invalid input" "$scratch/changed" "malformed group"
+jq '.hooks.Stop[0].matcher = false' "$f" >"$scratch/changed"
+expect_rejection merged "invalid input" "$scratch/changed" "invalid matcher"
+
+jq '.disableAllHooks = true' "$f" >"$scratch/disabled"
+cp "$scratch/disabled" "$f"
+bash "$root/scripts/install.sh" settings >/dev/null
+expect_rejection merged "disabled" "$f" "user disable"
+cmp -s "$f" "$scratch/disabled"
+
 echo "test-private-install: PASS"
